@@ -890,7 +890,7 @@ public final class AiMultiFormatSourceBuilderService: @unchecked Sendable {
         }
 
         // Skip sibling CatPaw companion config scripts (`index.config.js`) rather than miswrapping as QuickJS spiders
-        if ChecksumSource.looksLikeCompanionConfigScript(text) && !JsSourceSyntax.inspect(text).hasSpiderExports {
+        if ChecksumSource.looksLikeCompanionConfigScript(text) {
             return
         }
 
