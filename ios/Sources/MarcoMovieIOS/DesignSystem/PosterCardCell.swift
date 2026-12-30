@@ -412,7 +412,7 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
             return
         }
         let prevUrl = (lastConfiguredModel?.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextUrl = model.posterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextUrl = (model.posterURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if prevUrl.isEmpty && !nextUrl.isEmpty {
             configure(with: model)
             return
