@@ -66,6 +66,12 @@ public struct ViewingYear: Sendable {
         public let name: String
         public let milliseconds: Int
         public let works: Int
+
+        public init(name: String, milliseconds: Int, works: Int) {
+            self.name = name
+            self.milliseconds = milliseconds
+            self.works = works
+        }
     }
     public let year: Int
     public let monthly: [Int]
