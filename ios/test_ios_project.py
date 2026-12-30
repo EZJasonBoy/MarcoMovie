@@ -8115,6 +8115,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for token in (
             "internal final class HubInPlaceLiftedCardOverlayView",
             "sourceView.convert(sourceView.bounds, to: hostView)",
+            "liftedCardHolder.bounds = cardBounds",
+            "cardView.autoresizingMask = []",
+            "cardView.layoutIfNeeded()",
+            "UISpringTimingParameters(dampingRatio: 0.96",
             "func dismissReturningToOrigin(",
             "func dismissImmediately()",
             "var displayedArtworkImage: UIImage?",
@@ -8123,6 +8127,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "marco.library.hub_lifted_destructive_btn",
         ):
             self.assertIn(token, hub_views_src, f"LibraryHubGalleryAndCardsViews.swift missing {token}")
+        self.assertNotIn(
+            "cardView.autoresizingMask = [.flexibleWidth, .flexibleHeight]",
+            hub_views_src,
+            "HubInPlaceLiftedCardOverlayView must NEVER set flexible autoresizingMask on cardView before holder sizing (causes 2x overflow)",
+        )
         self.assertIn("var displayedArtworkImage: UIImage?", postcard_src)
         for token in (
             "activeLiftedCardOverlay",
