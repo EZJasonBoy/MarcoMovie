@@ -3350,7 +3350,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         from html: String,
         title: String,
         year: String? = nil,
-        preferAnime: Bool = false
+        originalTitle: String? = nil,
+        preferAnime: Bool = false,
+        requireTitleMatch: Bool = false
     ) -> ReadOnlyWebSearchMatch? {
         guard !html.isEmpty else { return nil }
         let fullRange = NSRange(html.startIndex..., in: html)
@@ -3358,6 +3360,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard !matches.isEmpty else { return nil }
 
         let targetYear = extractFourDigitYear(year)
+        let trimmedOrigTarget = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetTitles = trimmedOrigTarget.isEmpty ? [title] : [title, trimmedOrigTarget]
         var cardOrder: [String] = []
         var candidatesByKey: [String: (mediaType: String, id: Int, snippets: [String])] = [:]
 
@@ -3439,14 +3443,19 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             }
 
             var titleScore = 0
-            for candTitle in candidateTitles {
-                let s = CuratedDiscoveryService.titleMatchScore(
-                    targetTitle: title,
-                    candidateTitle: candTitle
-                )
-                if s > titleScore {
-                    titleScore = s
+            for targetT in targetTitles {
+                for candTitle in candidateTitles {
+                    let s = CuratedDiscoveryService.titleMatchScore(
+                        targetTitle: targetT,
+                        candidateTitle: candTitle
+                    )
+                    if s > titleScore {
+                        titleScore = s
+                    }
                 }
+            }
+            if requireTitleMatch && titleScore < 60 {
+                continue
             }
 
             var candYear: Int?
@@ -4343,6 +4352,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     private static let tmdbFastMetaLock = NSLock()
     private static var tmdbFastMetaCache: [String: (result: TmdbFastMetadataResult?, storedAt: Date)] = [:]
     private static let tmdbFastMetaTtlSeconds: TimeInterval = 3600
+    private static let tmdbFastMetaNegativeTtlSeconds: TimeInterval = 15
 
     public static func clearTmdbFastMetadataCache() {
         tmdbFastMetaLock.lock()
@@ -4456,13 +4466,16 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         from searchData: Data,
         title: String,
         year: String? = nil,
+        originalTitle: String? = nil,
         preferAnime: Bool = false
     ) -> TmdbFastMetadataResult? {
         guard let match = pickBestMultiSearchMatch(
             from: searchData,
             title: title,
             year: year,
-            preferAnime: preferAnime
+            originalTitle: originalTitle,
+            preferAnime: preferAnime,
+            requireTitleMatch: true
         ) else {
             return nil
         }
@@ -4732,7 +4745,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 from: searchHtml,
                 title: query,
                 year: year,
-                preferAnime: preferAnime
+                originalTitle: originalTitle,
+                preferAnime: preferAnime,
+                requireTitleMatch: true
             )
         }
 
@@ -4793,14 +4808,18 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         guard !primaryQuery.isEmpty else { return nil }
 
         let normYear = year?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let cacheKey = "\(CuratedDiscoveryService.normalizeMatchKey(primaryQuery))|\(normYear)"
+        let normOrig = CuratedDiscoveryService.normalizeMatchKey(originalTitle ?? "")
+        let cacheKey = "\(primaryQuery.lowercased())|\(normOrig)|\(normYear)"
         if !cacheKey.isEmpty {
             let now = Date()
             Self.tmdbFastMetaLock.lock()
             let cached = Self.tmdbFastMetaCache[cacheKey]
             Self.tmdbFastMetaLock.unlock()
-            if let cached = cached, now.timeIntervalSince(cached.storedAt) < Self.tmdbFastMetaTtlSeconds {
-                return cached.result
+            if let cached = cached {
+                let ttl = cached.result != nil ? Self.tmdbFastMetaTtlSeconds : Self.tmdbFastMetaNegativeTtlSeconds
+                if now.timeIntervalSince(cached.storedAt) < ttl {
+                    return cached.result
+                }
             }
         }
 
@@ -4832,7 +4851,13 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             ) else {
                 return nil
             }
-            return Self.parseTmdbFastMetadata(from: data, title: q, year: year, preferAnime: preferAnime)
+            return Self.parseTmdbFastMetadata(
+                from: data,
+                title: q,
+                year: year,
+                originalTitle: originalTitle,
+                preferAnime: preferAnime
+            )
         }
 
         var resolved: TmdbFastMetadataResult?
@@ -4860,7 +4885,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             )
         }
 
-        if !cacheKey.isEmpty {
+        if !cacheKey.isEmpty && !Task.isCancelled {
             Self.tmdbFastMetaLock.lock()
             if Self.tmdbFastMetaCache.count > 512 {
                 Self.tmdbFastMetaCache.removeAll()
@@ -5081,7 +5106,9 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         from data: Data,
         title: String,
         year: String?,
-        preferAnime: Bool = false
+        originalTitle: String? = nil,
+        preferAnime: Bool = false,
+        requireTitleMatch: Bool = false
     ) -> MultiSearchMatch? {
         guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let results = decoded["results"] as? [[String: Any]]
@@ -5090,6 +5117,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
 
         let targetYear = extractFourDigitYear(year)
+        let trimmedOrigTarget = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetTitles = trimmedOrigTarget.isEmpty ? [title] : [title, trimmedOrigTarget]
         var best: (match: MultiSearchMatch, score: Double)?
 
         for (idx, item) in results.enumerated() {
@@ -5111,14 +5140,19 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
 
             var titleScore = 0
-            for candTitle in candidateTitles {
-                let score = CuratedDiscoveryService.titleMatchScore(
-                    targetTitle: title,
-                    candidateTitle: candTitle
-                )
-                if score > titleScore {
-                    titleScore = score
+            for targetT in targetTitles {
+                for candTitle in candidateTitles {
+                    let score = CuratedDiscoveryService.titleMatchScore(
+                        targetTitle: targetT,
+                        candidateTitle: candTitle
+                    )
+                    if score > titleScore {
+                        titleScore = score
+                    }
                 }
+            }
+            if requireTitleMatch && titleScore < 60 {
+                continue
             }
 
             let rawDate = (item["release_date"] as? String) ?? (item["first_air_date"] as? String)

@@ -8047,7 +8047,49 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, tmdb_coord_src, f"TmdbNetworkCoordinator.swift missing built-in proxy token {token}")
 
+    def test_hero_metadata_enrichment_sync_and_mine_hub_dedup_guardrails(self) -> None:
+        """Guardrails for Home Hero metadata completeness (off-screen cell sync, Douban Rexxar fallback,
+        Roman sequel matching, short TMDB negative TTL) and Mine/Hub AI entry deduplication."""
+        lib_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        for forbidden in (
+            "AI 实验室 · 类型画像与荐片",
+            "续播与智能策展",
+            "marco.library.hub_ai_curate",
+        ):
+            self.assertNotIn(forbidden, lib_src, f"LibraryViewController.swift must not contain removed entry {forbidden!r}")
+        self.assertIn("继续观看与下载", lib_src)
+        self.assertIn("HubCoverFlowStageCell", lib_src)
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "heroEnrichmentRetryCountByKey",
+            "syncCachedEnrichedMetadata(to:",
+            "offscreenHeroCell.updateEnrichedMetadata(",
+            "staggerNs",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing hero enrichment sync token {token}")
+
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "parseDoubanRexxarSearchCandidates",
+            "rexxar/api/v2/search/subjects?q=",
+            "synthesizeDoubanFastMetadata(",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing Douban fallback token {token}")
+
+        tmdb_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("tmdbFastMetaNegativeTtlSeconds", tmdb_src)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

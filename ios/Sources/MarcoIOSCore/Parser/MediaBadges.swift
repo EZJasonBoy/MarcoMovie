@@ -1626,6 +1626,22 @@ public enum HeroEditorialMetadataResolver {
         return regex.firstMatch(in: trimmed, range: range) != nil
     }
 
+    /// Extracts a standalone rating from CMS remarks such as `评分：8.9` or `豆瓣评分：8.9` (anchored at start
+    /// so `TMDB评分：8.2` or `IMDb评分：8.5` are never misclassified as Douban).
+    public static func extractStandaloneGenericRatingRemarks(from raw: String) -> Double? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let pattern = #"^(?:豆瓣(?:评分)?|评分)\s*[:：★]?\s*([2-9]\.\d|10\.0)\s*分?$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+              let r = Range(match.range(at: 1), in: trimmed),
+              let val = Double(trimmed[r])
+        else {
+            return nil
+        }
+        return validDouban(val)
+    }
+
     public static func resolve(
         video: CmsVideo,
         doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult? = nil,
@@ -1641,6 +1657,7 @@ public enum HeroEditorialMetadataResolver {
         let rawDouban = validDouban(video.doubanScore)
             ?? validDouban(doubanMeta?.rating)
             ?? MediaBadges.extractDoubanScore(from: combinedMeta)
+            ?? extractStandaloneGenericRatingRemarks(from: video.sanitizedRemarks)
         let rawTmdb = validTmdb(video.tmdbScore)
             ?? validTmdb(tmdbMeta?.tmdbScore)
             ?? MediaBadges.extractTmdbScore(from: combinedMeta)
