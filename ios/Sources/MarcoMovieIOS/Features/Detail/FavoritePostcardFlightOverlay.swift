@@ -210,6 +210,7 @@ internal final class CollectiblePostcardView: UIView {
     private let maskShapeLayer = CAShapeLayer()
     private let developWashView = UIView()
     private weak var artworkImageView: UIImageView?
+    var displayedArtworkImage: UIImage? { artworkImageView?.image }
 
     init(
         frame: CGRect,

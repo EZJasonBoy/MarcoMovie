@@ -8088,8 +8088,81 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("tmdbFastMetaNegativeTtlSeconds", tmdb_src)
 
+    def test_hub_inplace_card_lift_and_coverflow_120hz_guardrails(self) -> None:
+        """Guardrails for in-place lifted stack card popup (exact origin/return without folding siblings,
+        exact History/Favorites button copy) and locked 120Hz CoverFlow rendering without off-screen mask/FBO passes."""
+        hub_views_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryHubGalleryAndCardsViews.swift"
+        ).read_text(encoding="utf-8")
+        lib_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        postcard_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "FavoritePostcardFlightOverlay.swift"
+        ).read_text(encoding="utf-8")
+
+        # 1. In-place lifted stack card overlay & exact button copy
+        self.assertNotIn(
+            "HubLiftedCardSheetViewController",
+            hub_views_src,
+            "Legacy bottom-sheet HubLiftedCardSheetViewController must be replaced by in-place overlay",
+        )
+        self.assertNotIn(
+            "HubLiftedCardSheetViewController",
+            lib_src,
+            "LibraryViewController must present HubInPlaceLiftedCardOverlayView instead of bottom sheet",
+        )
+        for token in (
+            "internal final class HubInPlaceLiftedCardOverlayView",
+            "sourceView.convert(sourceView.bounds, to: hostView)",
+            "func dismissReturningToOrigin(",
+            "func dismissImmediately()",
+            "var displayedArtworkImage: UIImage?",
+            "marco.library.hub_lifted_overlay",
+            "marco.library.hub_lifted_primary_btn",
+            "marco.library.hub_lifted_destructive_btn",
+        ):
+            self.assertIn(token, hub_views_src, f"LibraryHubGalleryAndCardsViews.swift missing {token}")
+        self.assertIn("var displayedArtworkImage: UIImage?", postcard_src)
+        for token in (
+            "activeLiftedCardOverlay",
+            "HubInPlaceLiftedCardOverlayView(",
+            'primaryTitle: "继续品鉴"',
+            'destructiveTitle: "删除记录"',
+            'primaryTitle: "立即品鉴"',
+            'destructiveTitle: "取消收藏"',
+            "dismissLiftedCardOverlayImmediately()",
+        ):
+            self.assertIn(token, lib_src, f"LibraryViewController.swift missing {token}")
+
+        # 2. Locked 120Hz CoverFlow rendering & zero off-screen passes
+        self.assertNotIn(
+            "reflectionContainer.layer.mask",
+            hub_views_src,
+            "CoverFlow must NOT attach CALayer mask to reflectionContainer (triggers 5-7 FBO passes/frame)",
+        )
+        for token in (
+            "private struct UncheckedSendableCGImage: @unchecked Sendable",
+            "private final class HubTokenCancelBag: @unchecked Sendable",
+            "private enum HubCoverFlowReflectionCache",
+            "bakeReflectionAsync(",
+            "extractDominantAmbientColorAsync(",
+            "cachedDominantAmbientColor(",
+            "CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)",
+            "layer.allowsGroupOpacity = false",
+            "cardContainer.applyContinuousCorners(18, clipsToBounds: false)",
+            "popupPanel.applyContinuousCorners(26, clipsToBounds: false)",
+            "func reloadMissingArtworkIfNeeded(force: Bool)",
+            "snapPageVelocity",
+            "prefetchNeighbors(around:",
+            "UIView.performWithoutAnimation",
+        ):
+            self.assertIn(token, hub_views_src, f"LibraryHubGalleryAndCardsViews.swift missing 120Hz token {token}")
+        self.assertIn("stageCell.reloadMissingArtworkIfNeeded(force: force)", lib_src)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 

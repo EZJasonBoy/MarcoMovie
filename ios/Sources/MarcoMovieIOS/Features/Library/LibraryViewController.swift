@@ -1215,6 +1215,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
     private var needsDataRefresh = false
     private var hasLoadedInitialData = false
     private var isPerformingLocalReorder = false
+    private weak var activeLiftedCardOverlay: HubInPlaceLiftedCardOverlayView?
 
     private let undoToastGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
     private let undoToastLabel = UILabel()
@@ -1342,11 +1343,17 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        dismissLiftedCardOverlayImmediately()
         if isMovingFromParent || isBeingDismissed {
             undoHideTask?.cancel()
             finalizePendingHistoryDeleteIfNeeded()
             lastDeletedHistory = nil
         }
+    }
+
+    public override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        dismissLiftedCardOverlayImmediately()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -1369,9 +1376,16 @@ public class FavoritesHistoryHubViewController: UIViewController,
         if isViewLoaded {
             segmentedBar.setSelectedIndex(segment.rawValue, animated: animated)
             if changed {
+                dismissLiftedCardOverlayImmediately()
                 reloadHubData(animated: animated)
             }
         }
+    }
+
+    private func dismissLiftedCardOverlayImmediately() {
+        guard let overlay = activeLiftedCardOverlay else { return }
+        activeLiftedCardOverlay = nil
+        overlay.dismissImmediately()
     }
 
     // MARK: - Layout & Split Pane Setup
@@ -1408,6 +1422,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         segmentedBar.accessibilityIdentifier = "marco.library.hub_segmented_bar"
         segmentedBar.onSelectionChanged = { [weak self] idx in
             guard let self = self, let next = Segment(rawValue: idx) else { return }
+            self.dismissLiftedCardOverlayImmediately()
             self.activeSegment = next
             self.finalizePendingHistoryDeleteIfNeeded()
             self.lastDeletedHistory = nil
@@ -2005,6 +2020,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
     private func applyLayoutModeChange(_ nextMode: LibraryCollectionLayoutMode, animated: Bool) {
         guard nextMode != activeLayoutMode else { return }
+        dismissLiftedCardOverlayImmediately()
         activeLayoutMode = nextMode
         store.storage.setLibraryCollectionLayoutMode(nextMode.rawValue)
         visibleCollectionHeaderView().map { bindCollectionHeaderView($0) }
@@ -2013,6 +2029,11 @@ public class FavoritesHistoryHubViewController: UIViewController,
     }
 
     private func presentLiftedStackCardSheet(at index: Int, sourceView: UIView) {
+        guard activeLiftedCardOverlay == nil, let hostView = navigationController?.view ?? view else { return }
+        let cardSize = sourceView.bounds.size.width > 10 && sourceView.bounds.size.height > 10
+            ? sourceView.bounds.size
+            : CGSize(width: 340, height: 218)
+
         if activeSegment == .favorites {
             guard index >= 0, index < favoriteItems.count else { return }
             let fav = favoriteItems[index]
@@ -2022,59 +2043,60 @@ public class FavoritesHistoryHubViewController: UIViewController,
             let headers = store.headers(forSiteKey: fav.site)
             let isPriv = store.isPrivacySpaceUnlocked || store.config.isPrivateSiteKey(fav.site)
 
-            let sheet = HubLiftedCardSheetViewController(
+            let cached = PosterImageLoader.shared.cachedImage(
+                urlString: fav.poster,
+                headers: headers,
+                isPrivate: isPriv,
+                title: fav.title,
+                maxPixelDimension: 540
+            )
+            let liveArtwork = (sourceView.subviews.first as? CollectiblePostcardView)?.displayedArtworkImage ?? cached
+            let video = CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
+            let card = CollectiblePostcardView(
+                frame: CGRect(origin: .zero, size: cardSize),
+                style: style,
+                video: video,
+                posterImage: liveArtwork,
+                dateStamp: LibraryHubFormatters.postcardDateStamp(fav.updated),
+                showDevelopWash: false
+            )
+            var loadToken: PosterImageLoadToken?
+            if cached == nil, (!fav.poster.isEmpty || !fav.title.isEmpty) {
+                loadToken = PosterImageLoader.shared.loadImage(
+                    urlString: fav.poster,
+                    headers: headers,
+                    isPrivate: isPriv,
+                    title: fav.title,
+                    maxPixelDimension: 540
+                ) { [weak card] img in
+                    guard let img = img else { return }
+                    card?.updateArtwork(img, animated: true)
+                }
+            }
+
+            let overlay = HubInPlaceLiftedCardOverlayView(
+                hostView: hostView,
+                sourceView: sourceView,
+                cardView: card,
+                artworkLoadToken: loadToken,
                 workTitle: fav.title,
                 detailSubtitle: subParts.joined(separator: "  ·  "),
                 primaryTitle: "立即品鉴",
                 destructiveTitle: "取消收藏",
-                cardPreviewBuilder: {
-                    let cached = PosterImageLoader.shared.cachedImage(
-                        urlString: fav.poster,
-                        headers: headers,
-                        isPrivate: isPriv,
-                        title: fav.title,
-                        maxPixelDimension: 540
-                    )
-                    let video = CmsVideo(id: fav.id, title: fav.title, poster: fav.poster, remarks: fav.remarks)
-                    let card = CollectiblePostcardView(
-                        frame: CGRect(x: 0, y: 0, width: 340, height: 218),
-                        style: style,
-                        video: video,
-                        posterImage: cached,
-                        dateStamp: LibraryHubFormatters.postcardDateStamp(fav.updated),
-                        showDevelopWash: false
-                    )
-                    if cached == nil {
-                        _ = PosterImageLoader.shared.loadImage(
-                            urlString: fav.poster,
-                            headers: headers,
-                            isPrivate: isPriv,
-                            title: fav.title,
-                            maxPixelDimension: 540
-                        ) { [weak card] img in
-                            guard let img = img else { return }
-                            card?.updateArtwork(img, animated: true)
-                        }
-                    }
-                    return card
-                },
+                destructiveSymbol: "heart.slash",
                 onPrimary: { [weak self, weak sourceView] in
                     self?.openFavorite(fav, sourceView: sourceView)
                 },
                 onDestructive: { [weak self] in
                     self?.removeFavorite(fav)
+                },
+                onClosed: { [weak self] in
+                    self?.activeLiftedCardOverlay = nil
                 }
             )
-            MarcoModalPresenter.present(
-                sheet,
-                from: self,
-                options: MarcoModalOptions(
-                    detents: [.medium, .large],
-                    preferredFormSheetSize: CGSize(width: 440, height: 470),
-                    prefersGrabberVisible: true,
-                    wrapInNavigationController: true
-                )
-            )
+            hostView.addSubview(overlay)
+            activeLiftedCardOverlay = overlay
+            overlay.present()
         } else {
             guard index >= 0, index < historyItems.count else { return }
             let hist = historyItems[index]
@@ -2084,38 +2106,40 @@ public class FavoritesHistoryHubViewController: UIViewController,
             let ago = LibraryHubFormatters.relativeTimeAgo(hist.updated)
             let headers = store.headers(forSiteKey: hist.site)
             let isPriv = store.isPrivacySpaceUnlocked || store.config.isPrivateSiteKey(hist.site)
+            let liveArtwork = (sourceView.subviews.first as? HubStackHistoryCardView)?.displayedArtworkImage
 
-            let sheet = HubLiftedCardSheetViewController(
+            let card = HubStackHistoryCardView(
+                frame: CGRect(origin: .zero, size: cardSize),
+                item: hist,
+                siteName: siteName,
+                headers: headers,
+                isPrivate: isPriv,
+                initialImage: liveArtwork
+            )
+
+            let overlay = HubInPlaceLiftedCardOverlayView(
+                hostView: hostView,
+                sourceView: sourceView,
+                cardView: card,
+                artworkLoadToken: nil,
                 workTitle: hist.title,
                 detailSubtitle: [ep, siteName, summary, ago].filter { !$0.isEmpty }.joined(separator: "  ·  "),
-                primaryTitle: hist.complete ? "重新播放" : "继续播放",
-                destructiveTitle: "移除记录",
-                cardPreviewBuilder: {
-                    HubStackHistoryCardView(
-                        frame: CGRect(x: 0, y: 0, width: 340, height: 218),
-                        item: hist,
-                        siteName: siteName,
-                        headers: headers,
-                        isPrivate: isPriv
-                    )
-                },
+                primaryTitle: "继续品鉴",
+                destructiveTitle: "删除记录",
+                destructiveSymbol: "trash",
                 onPrimary: { [weak self, weak sourceView] in
                     self?.openHistory(hist, autoResume: true, sourceView: sourceView)
                 },
                 onDestructive: { [weak self] in
                     self?.deleteHistoryWithUndo(hist)
+                },
+                onClosed: { [weak self] in
+                    self?.activeLiftedCardOverlay = nil
                 }
             )
-            MarcoModalPresenter.present(
-                sheet,
-                from: self,
-                options: MarcoModalOptions(
-                    detents: [.medium, .large],
-                    preferredFormSheetSize: CGSize(width: 440, height: 470),
-                    prefersGrabberVisible: true,
-                    wrapInNavigationController: true
-                )
-            )
+            hostView.addSubview(overlay)
+            activeLiftedCardOverlay = overlay
+            overlay.present()
         }
     }
 
@@ -2234,6 +2258,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
     // MARK: - Data Loading & Header Actions
 
     @objc private func handlePrivacyChanged() {
+        dismissLiftedCardOverlayImmediately()
         finalizePendingHistoryDeleteIfNeeded()
         lastDeletedHistory = nil
         hideUndoToast()
@@ -2247,6 +2272,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
             needsDataRefresh = true
             return
         }
+        dismissLiftedCardOverlayImmediately()
         needsDataRefresh = false
         reloadHubData(animated: false)
     }
@@ -2261,7 +2287,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
             } else if let landscapeCell = cell as? LandscapeCardCell {
                 landscapeCell.reloadArtworkIfNeeded()
             } else if let stageCell = cell as? HubCoverFlowStageCell {
-                bindGalleryStageCell(stageCell)
+                stageCell.reloadMissingArtworkIfNeeded(force: force)
             }
         }
     }

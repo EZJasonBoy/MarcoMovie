@@ -42,6 +42,41 @@ public enum LibraryCollectionLayoutMode: Int, CaseIterable, Sendable {
     }
 }
 
+// MARK: - Swift 6 / Xcode 16 Concurrency Helpers
+
+private struct UncheckedSendableCGImage: @unchecked Sendable {
+    let image: CGImage
+}
+
+private final class HubTokenCancelBag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [PosterImageLoadToken] = []
+
+    func set(_ token: PosterImageLoadToken?) {
+        let old: [PosterImageLoadToken]
+        lock.lock()
+        old = tokens
+        tokens = token.map { [$0] } ?? []
+        lock.unlock()
+        for t in old { t.cancel() }
+    }
+
+    func append(_ token: PosterImageLoadToken) {
+        lock.lock()
+        tokens.append(token)
+        lock.unlock()
+    }
+
+    func cancelAll() {
+        let old: [PosterImageLoadToken]
+        lock.lock()
+        old = tokens
+        tokens.removeAll()
+        lock.unlock()
+        for t in old { t.cancel() }
+    }
+}
+
 // MARK: - Shared Formatting & Color Extraction Helpers
 
 @MainActor
@@ -50,7 +85,122 @@ internal enum LibraryHubFormatters {
     static let historyCompleteColor = UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0) // #60A5FA
     static let historyWatchingColor = UIColor(red: 0.361, green: 0.788, blue: 0.376, alpha: 1.0) // #5CC960
 
-    private static let ambientColorCache = NSCache<NSString, UIColor>()
+    private static let ambientColorCache: NSCache<NSString, UIColor> = {
+        let c = NSCache<NSString, UIColor>()
+        c.countLimit = 96
+        return c
+    }()
+    private static var ambientInFlightWaiters: [String: [@MainActor (UIColor) -> Void]] = [:]
+
+    static func fallbackAmbientColor(isFavorites: Bool) -> UIColor {
+        isFavorites
+            ? UIColor(red: 0.34, green: 0.13, blue: 0.22, alpha: 1.0)
+            : UIColor(red: 0.11, green: 0.22, blue: 0.38, alpha: 1.0)
+    }
+
+    static func cachedDominantAmbientColor(cacheKey: String) -> UIColor? {
+        ambientColorCache.object(forKey: cacheKey as NSString)
+    }
+
+    static func dominantAmbientColor(for image: UIImage?, cacheKey: String, isFavorites: Bool) -> UIColor {
+        cachedDominantAmbientColor(cacheKey: cacheKey) ?? fallbackAmbientColor(isFavorites: isFavorites)
+    }
+
+    static func extractDominantAmbientColorAsync(
+        for image: UIImage,
+        cacheKey: String,
+        isFavorites: Bool,
+        completion: @escaping @MainActor (UIColor) -> Void
+    ) {
+        let nsKey = cacheKey as NSString
+        if let cached = ambientColorCache.object(forKey: nsKey) {
+            completion(cached)
+            return
+        }
+        guard let cgImage = image.cgImage else {
+            completion(fallbackAmbientColor(isFavorites: isFavorites))
+            return
+        }
+        if ambientInFlightWaiters[cacheKey] != nil {
+            ambientInFlightWaiters[cacheKey]?.append(completion)
+            return
+        }
+        ambientInFlightWaiters[cacheKey] = [completion]
+
+        let cgBox = UncheckedSendableCGImage(image: cgImage)
+        DispatchQueue.global(qos: .utility).async {
+            let sampledRGB = autoreleasepool { sampleAmbientRGB(from: cgBox.image) }
+            Task { @MainActor in
+                let resolved: UIColor
+                if let (r, g, b) = sampledRGB {
+                    resolved = UIColor(red: r, green: g, blue: b, alpha: 1.0)
+                    ambientColorCache.setObject(resolved, forKey: cacheKey as NSString)
+                } else {
+                    resolved = fallbackAmbientColor(isFavorites: isFavorites)
+                }
+                let waiters = ambientInFlightWaiters.removeValue(forKey: cacheKey) ?? []
+                for waiter in waiters {
+                    waiter(resolved)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func sampleAmbientRGB(from cgImage: CGImage) -> (CGFloat, CGFloat, CGFloat)? {
+        let sampleSide = 6
+        var raw = [UInt8](repeating: 0, count: sampleSide * sampleSide * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        guard let ctx = CGContext(
+            data: &raw,
+            width: sampleSide,
+            height: sampleSide,
+            bitsPerComponent: 8,
+            bytesPerRow: sampleSide * 4,
+            space: cs,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSide, height: sampleSide))
+
+        var rSum: CGFloat = 0
+        var gSum: CGFloat = 0
+        var bSum: CGFloat = 0
+        var wSum: CGFloat = 0
+        for idx in stride(from: 0, to: raw.count, by: 4) {
+            let r = CGFloat(raw[idx]) / 255.0
+            let g = CGFloat(raw[idx + 1]) / 255.0
+            let b = CGFloat(raw[idx + 2]) / 255.0
+            let maxC = max(r, g, b)
+            let minC = min(r, g, b)
+            let sat = maxC > 0.01 ? (maxC - minC) / maxC : 0
+            let weight: CGFloat = 0.35 + sat * 1.65
+            rSum += r * weight
+            gSum += g * weight
+            bSum += b * weight
+            wSum += weight
+        }
+        guard wSum > 0.001 else { return nil }
+        var r = rSum / wSum
+        var g = gSum / wSum
+        var b = bSum / wSum
+        // Clamp luminance into a pleasant atmospheric glow band.
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        if lum < 0.18 {
+            let boost = 0.24 / max(lum, 0.04)
+            r = min(0.85, r * boost)
+            g = min(0.85, g * boost)
+            b = min(0.90, b * boost)
+        } else if lum > 0.72 {
+            let damp = 0.65 / lum
+            r *= damp
+            g *= damp
+            b *= damp
+        }
+        return (r, g, b)
+    }
 
     static func relativeTimeAgo(_ updatedMs: Int64, nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) -> String {
         guard updatedMs > 0 else { return "最近" }
@@ -124,72 +274,160 @@ internal enum LibraryHubFormatters {
         let d = comps.day ?? 1
         return String(format: "%04d.%02d.%02d", y, m, d)
     }
+}
 
-    static func dominantAmbientColor(for image: UIImage?, cacheKey: String, isFavorites: Bool) -> UIColor {
-        let fallback = isFavorites
-            ? UIColor(red: 0.34, green: 0.13, blue: 0.22, alpha: 1.0)
-            : UIColor(red: 0.11, green: 0.22, blue: 0.38, alpha: 1.0)
-        guard let cgImage = image?.cgImage else { return fallback }
-        let nsKey = cacheKey as NSString
-        if let cached = ambientColorCache.object(forKey: nsKey) {
-            return cached
+/// Off-main-thread floor reflection texture cache so CoverFlow slots render flat quads with zero `layer.mask` off-screen passes.
+@MainActor
+private enum HubCoverFlowReflectionCache {
+    private static let imageCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 48
+        return c
+    }()
+    private static let placeholderCache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 32
+        return c
+    }()
+    private static var inFlightWaiters: [String: [@MainActor (UIImage?) -> Void]] = [:]
+
+    static func cachedReflection(forKey key: String) -> UIImage? {
+        imageCache.object(forKey: key as NSString)
+    }
+
+    static func cachedOrCreatePlaceholder(key: String, title: String, subtitle: String) -> UIImage {
+        let nsKey = key as NSString
+        if let existing = placeholderCache.object(forKey: nsKey) {
+            return existing
+        }
+        let created = PosterImageLoader.makeStudioPlaceholder(
+            title: title,
+            subtitle: subtitle,
+            seed: key,
+            aspectRatio: 1.0 / 1.42,
+            includeText: true
+        )
+        placeholderCache.setObject(created, forKey: nsKey)
+        return created
+    }
+
+    static func bakeReflectionAsync(
+        for image: UIImage,
+        key: String,
+        completion: @escaping @MainActor (UIImage?) -> Void
+    ) {
+        let nsKey = key as NSString
+        if let cached = imageCache.object(forKey: nsKey) {
+            completion(cached)
+            return
+        }
+        guard let cgImage = image.cgImage else {
+            completion(nil)
+            return
+        }
+        if inFlightWaiters[key] != nil {
+            inFlightWaiters[key]?.append(completion)
+            return
+        }
+        inFlightWaiters[key] = [completion]
+
+        let cgBox = UncheckedSendableCGImage(image: cgImage)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let bakedBox = autoreleasepool {
+                renderReflectionCGImage(from: cgBox.image).map(UncheckedSendableCGImage.init)
+            }
+            Task { @MainActor in
+                let result = bakedBox.map { UIImage(cgImage: $0.image, scale: 2.0, orientation: .up) }
+                if let result = result {
+                    imageCache.setObject(result, forKey: key as NSString)
+                }
+                let waiters = inFlightWaiters.removeValue(forKey: key) ?? []
+                for waiter in waiters {
+                    waiter(result)
+                }
+            }
+        }
+    }
+
+    private nonisolated static func renderReflectionCGImage(from sourceCG: CGImage) -> CGImage? {
+        let srcW = CGFloat(sourceCG.width)
+        let srcH = CGFloat(sourceCG.height)
+        guard srcW >= 4, srcH >= 4 else { return nil }
+
+        // Match posterImageView (.scaleAspectFill into 1 : 1.42) then extract the bottom 24% strip.
+        let targetAspect: CGFloat = 1.0 / 1.42
+        let srcAspect = srcW / srcH
+        let cropW: CGFloat
+        let cropH: CGFloat
+        let cropX: CGFloat
+        let cropY: CGFloat
+        if srcAspect > targetAspect {
+            cropH = srcH
+            cropW = min(srcW, (srcH * targetAspect).rounded())
+            cropX = max(0, ((srcW - cropW) * 0.5).rounded())
+            cropY = 0
+        } else {
+            cropW = srcW
+            cropH = min(srcH, (srcW / targetAspect).rounded())
+            cropX = 0
+            cropY = max(0, ((srcH - cropH) * 0.5).rounded())
         }
 
-        let sampleSide = 6
-        var raw = [UInt8](repeating: 0, count: sampleSide * sampleSide * 4)
+        let stripH = max(2, min(srcH - cropY, (cropH * 0.24).rounded()))
+        let stripY = max(0, min(srcH - stripH, (cropY + cropH - stripH).rounded()))
+        let stripRect = CGRect(
+            x: cropX,
+            y: stripY,
+            width: max(2, min(srcW - cropX, cropW)),
+            height: stripH
+        ).integral
+        guard let stripCG = sourceCG.cropping(to: stripRect) else { return nil }
+
+        let outW = 200
+        let outH = 48
         let cs = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        let bitmapInfo = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         guard let ctx = CGContext(
-            data: &raw,
-            width: sampleSide,
-            height: sampleSide,
+            data: nil,
+            width: outW,
+            height: outH,
             bitsPerComponent: 8,
-            bytesPerRow: sampleSide * 4,
+            bytesPerRow: outW * 4,
             space: cs,
             bitmapInfo: bitmapInfo
         ) else {
-            return fallback
+            return nil
         }
-        ctx.interpolationQuality = .low
-        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: sampleSide, height: sampleSide))
 
-        var rSum: CGFloat = 0
-        var gSum: CGFloat = 0
-        var bSum: CGFloat = 0
-        var wSum: CGFloat = 0
-        for idx in stride(from: 0, to: raw.count, by: 4) {
-            let r = CGFloat(raw[idx]) / 255.0
-            let g = CGFloat(raw[idx + 1]) / 255.0
-            let b = CGFloat(raw[idx + 2]) / 255.0
-            let maxC = max(r, g, b)
-            let minC = min(r, g, b)
-            let sat = maxC > 0.01 ? (maxC - minC) / maxC : 0
-            let weight: CGFloat = 0.35 + sat * 1.65
-            rSum += r * weight
-            gSum += g * weight
-            bSum += b * weight
-            wSum += weight
+        let outRect = CGRect(x: 0, y: 0, width: outW, height: outH)
+        ctx.saveGState()
+        let clipPath = CGPath(roundedRect: outRect, cornerWidth: 16, cornerHeight: 16, transform: nil)
+        ctx.addPath(clipPath)
+        ctx.clip()
+        // Flip Y so the bottom edge of the poster meets the top edge of the floor reflection.
+        ctx.translateBy(x: 0, y: CGFloat(outH))
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.interpolationQuality = .medium
+        ctx.draw(stripCG, in: outRect)
+        ctx.restoreGState()
+
+        // Bake the vertical reflection fade (0.26 -> 0.09 -> 0.0) directly into alpha so no CALayer mask is needed.
+        let components: [CGFloat] = [
+            1.0, 1.0, 1.0, 0.26,
+            1.0, 1.0, 1.0, 0.09,
+            1.0, 1.0, 1.0, 0.0,
+        ]
+        let locations: [CGFloat] = [0.0, 0.52, 1.0]
+        if let gradient = CGGradient(colorSpace: cs, colorComponents: components, locations: locations, count: 3) {
+            ctx.setBlendMode(.destinationIn)
+            ctx.drawLinearGradient(
+                gradient,
+                start: CGPoint(x: 0, y: CGFloat(outH)),
+                end: CGPoint(x: 0, y: 0),
+                options: []
+            )
         }
-        guard wSum > 0.001 else { return fallback }
-        var r = rSum / wSum
-        var g = gSum / wSum
-        var b = bSum / wSum
-        // Clamp luminance into a pleasant atmospheric glow band.
-        let lum = 0.299 * r + 0.587 * g + 0.114 * b
-        if lum < 0.18 {
-            let boost = 0.24 / max(lum, 0.04)
-            r = min(0.85, r * boost)
-            g = min(0.85, g * boost)
-            b = min(0.90, b * boost)
-        } else if lum > 0.72 {
-            let damp = 0.65 / lum
-            r *= damp
-            g *= damp
-            b *= damp
-        }
-        let resolved = UIColor(red: r, green: g, blue: b, alpha: 1.0)
-        ambientColorCache.setObject(resolved, forKey: nsKey)
-        return resolved
+        return ctx.makeImage()
     }
 }
 
@@ -224,6 +462,8 @@ internal final class HubAmbientGlowBackdropView: UIView {
         CATransaction.commit()
     }
 
+    private var lastAppliedDarkStyle: Bool?
+
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
@@ -232,8 +472,12 @@ internal final class HubAmbientGlowBackdropView: UIView {
     }
 
     func applyTint(_ color: UIColor, animated: Bool) {
-        currentTint = color
         let isDark = traitCollection.userInterfaceStyle != .light
+        if lastAppliedDarkStyle == isDark, radialLayer.colors != nil, currentTint.isEqual(color) {
+            return
+        }
+        currentTint = color
+        lastAppliedDarkStyle = isDark
         let peakAlpha: CGFloat = isDark ? 0.34 : 0.16
         let midAlpha: CGFloat = isDark ? 0.12 : 0.06
         let newColors: [CGColor] = [
@@ -380,61 +624,62 @@ private final class HubCoverFlowSlotView: UIView {
     let dimVeilView = UIView()
     let reflectionContainer = UIView()
     let reflectionImageView = UIImageView()
-    private let reflectionMaskLayer = CAGradientLayer()
 
     var boundIndex: Int = -1
     private var currentItemKey: String = ""
-    private var imageToken: PosterImageLoadToken?
+    private let tokenBag = HubTokenCancelBag()
+    private var isLoadingArtwork: Bool = false
     private(set) var loadedRealImage: UIImage?
     var onRealImageLoaded: ((Int, UIImage) -> Void)?
+
+    private var lastCardW: CGFloat = 0
+    private var lastCardH: CGFloat = 0
+    private var lastReflH: CGFloat = 0
+    private var lastStageCenter: CGPoint = .zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         clipsToBounds = false
+        layer.allowsGroupOpacity = false
 
+        // Keep clipsToBounds = false so cardContainer casts its shadowPath-backed 3D drop shadow without a multi-sublayer FBO mask.
         cardContainer.backgroundColor = UIColor(red: 0.102, green: 0.118, blue: 0.161, alpha: 1.0)
-        cardContainer.applyContinuousCorners(18)
-        cardContainer.layer.borderWidth = 0.9
-        cardContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.21).cgColor
+        cardContainer.applyContinuousCorners(18, clipsToBounds: false)
+        cardContainer.layer.allowsGroupOpacity = false
         cardContainer.layer.shadowColor = UIColor.black.cgColor
-        cardContainer.layer.shadowOpacity = 0.36
-        cardContainer.layer.shadowRadius = 16
-        cardContainer.layer.shadowOffset = CGSize(width: 0, height: 10)
+        cardContainer.layer.shadowOpacity = 0.34
+        cardContainer.layer.shadowRadius = 14
+        cardContainer.layer.shadowOffset = CGSize(width: 0, height: 9)
         addSubview(cardContainer)
 
+        posterImageView.backgroundColor = UIColor(red: 0.102, green: 0.118, blue: 0.161, alpha: 1.0)
+        posterImageView.isOpaque = true
         posterImageView.contentMode = .scaleAspectFill
-        posterImageView.clipsToBounds = true
         posterImageView.applyContinuousCorners(18)
+        posterImageView.layer.borderWidth = 0.9
+        posterImageView.layer.borderColor = UIColor.white.withAlphaComponent(0.21).cgColor
         cardContainer.addSubview(posterImageView)
 
         dimVeilView.backgroundColor = UIColor(red: 0.024, green: 0.031, blue: 0.051, alpha: 1.0)
         dimVeilView.alpha = 0
+        dimVeilView.isHidden = true
         dimVeilView.applyContinuousCorners(18)
         dimVeilView.isUserInteractionEnabled = false
         cardContainer.addSubview(dimVeilView)
 
+        // Pre-baked reflection bitmap already encodes flip, rounded corners, and vertical fade -> zero CALayer mask FBO!
         reflectionContainer.backgroundColor = .clear
-        reflectionContainer.clipsToBounds = true
+        reflectionContainer.clipsToBounds = false
         reflectionContainer.isUserInteractionEnabled = false
+        reflectionContainer.layer.allowsGroupOpacity = false
         addSubview(reflectionContainer)
 
-        reflectionImageView.contentMode = .scaleAspectFill
-        reflectionImageView.clipsToBounds = true
-        reflectionImageView.layer.contentsRect = CGRect(x: 0, y: 0.76, width: 1, height: 0.24)
-        reflectionImageView.transform = CGAffineTransform(scaleX: 1, y: -1)
-        reflectionImageView.applyContinuousCorners(14)
+        reflectionImageView.backgroundColor = .clear
+        reflectionImageView.isOpaque = false
+        reflectionImageView.contentMode = .scaleToFill
+        reflectionImageView.clipsToBounds = false
         reflectionContainer.addSubview(reflectionImageView)
-
-        reflectionMaskLayer.colors = [
-            UIColor.white.withAlphaComponent(0.26).cgColor,
-            UIColor.white.withAlphaComponent(0.09).cgColor,
-            UIColor.white.withAlphaComponent(0.0).cgColor,
-        ]
-        reflectionMaskLayer.locations = [0.0, 0.52, 1.0]
-        reflectionMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        reflectionMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        reflectionContainer.layer.mask = reflectionMaskLayer
     }
 
     @available(*, unavailable)
@@ -443,38 +688,47 @@ private final class HubCoverFlowSlotView: UIView {
     }
 
     deinit {
-        imageToken?.cancel()
+        tokenBag.cancelAll()
     }
 
-    func applySlotGeometry(cardW: CGFloat, cardH: CGFloat, reflH: CGFloat) {
-        let cardFrame = CGRect(x: 0, y: 0, width: cardW, height: cardH)
-        if cardContainer.frame != cardFrame {
+    func applyGeometryIfNeeded(cardW: CGFloat, cardH: CGFloat, reflH: CGFloat, stageCenter: CGPoint) {
+        let sizeChanged = abs(cardW - lastCardW) > 0.25 || abs(cardH - lastCardH) > 0.25 || abs(reflH - lastReflH) > 0.25
+        let centerChanged = abs(stageCenter.x - lastStageCenter.x) > 0.25 || abs(stageCenter.y - lastStageCenter.y) > 0.25
+        guard sizeChanged || centerChanged else { return }
+
+        lastCardW = cardW
+        lastCardH = cardH
+        lastReflH = reflH
+        lastStageCenter = stageCenter
+
+        let slotTotalH = cardH + 5 + reflH
+        layer.transform = CATransform3DIdentity
+        bounds = CGRect(x: 0, y: 0, width: cardW, height: slotTotalH)
+        center = stageCenter
+
+        if sizeChanged {
+            let cardFrame = CGRect(x: 0, y: 0, width: cardW, height: cardH)
             cardContainer.frame = cardFrame
             posterImageView.frame = cardContainer.bounds
             dimVeilView.frame = cardContainer.bounds
             cardContainer.layer.shadowPath = UIBezierPath(roundedRect: cardContainer.bounds, cornerRadius: 18).cgPath
-        }
-        let reflFrame = CGRect(x: 0, y: cardH + 5, width: cardW, height: reflH)
-        if reflectionContainer.frame != reflFrame {
+
+            let reflFrame = CGRect(x: 0, y: cardH + 5, width: cardW, height: reflH)
             reflectionContainer.frame = reflFrame
-            reflectionImageView.bounds = CGRect(x: 0, y: 0, width: cardW, height: reflH)
-            reflectionImageView.center = CGPoint(x: cardW * 0.5, y: reflH * 0.5)
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            reflectionMaskLayer.frame = reflectionContainer.bounds
-            CATransaction.commit()
+            reflectionImageView.frame = reflectionContainer.bounds
         }
     }
 
-    func bind(index: Int, entry: HubGalleryEntry) {
+    func bind(index: Int, entry: HubGalleryEntry, forceReload: Bool = false) {
         boundIndex = index
         let expectedKey = "\(entry.key)|\(entry.posterURL)|\(entry.isPrivate ? 1 : 0)"
-        guard currentItemKey != expectedKey else { return }
+        guard forceReload || currentItemKey != expectedKey else { return }
         currentItemKey = expectedKey
-        imageToken?.cancel()
-        imageToken = nil
+        tokenBag.set(nil)
+        isLoadingArtwork = false
         loadedRealImage = nil
 
+        let reflectionKey = "\(entry.key)|\(entry.posterURL)"
         if let cached = PosterImageLoader.shared.cachedImage(
             urlString: entry.posterURL,
             headers: entry.headers,
@@ -483,52 +737,115 @@ private final class HubCoverFlowSlotView: UIView {
             maxPixelDimension: 540
         ) {
             loadedRealImage = cached
-            setDisplayedImage(cached)
+            posterImageView.image = cached
+            applyBakedReflection(for: cached, key: reflectionKey, expectedItemKey: expectedKey)
             onRealImageLoaded?(index, cached)
             return
         }
 
-        let placeholder = PosterImageLoader.makeStudioPlaceholder(
-            title: entry.title,
-            subtitle: entry.subtitle,
-            seed: entry.key,
-            aspectRatio: 1.0 / 1.42,
-            includeText: true
-        )
-        setDisplayedImage(placeholder)
+        let trimmedURL = entry.posterURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedURL.isEmpty {
+            let placeholder = HubCoverFlowReflectionCache.cachedOrCreatePlaceholder(
+                key: entry.key,
+                title: entry.title,
+                subtitle: entry.subtitle
+            )
+            posterImageView.image = placeholder
+            applyBakedReflection(for: placeholder, key: "ph|\(entry.key)", expectedItemKey: expectedKey)
+        } else {
+            // Avoid synchronous CoreGraphics placeholder rendering mid-swipe; keep crisp dark card until async image arrives.
+            posterImageView.image = nil
+            reflectionImageView.image = nil
+        }
 
-        guard !entry.posterURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !entry.title.isEmpty else {
+        guard !trimmedURL.isEmpty || !entry.title.isEmpty else {
             return
         }
         let capturedIndex = index
-        imageToken = PosterImageLoader.shared.loadImage(
+        let fallbackKey = entry.key
+        let fallbackTitle = entry.title
+        let fallbackSubtitle = entry.subtitle
+        isLoadingArtwork = true
+        let token = PosterImageLoader.shared.loadImage(
             urlString: entry.posterURL,
             headers: entry.headers,
             isPrivate: entry.isPrivate,
             title: entry.title,
             maxPixelDimension: 540
         ) { [weak self] image in
-            guard let self = self, self.currentItemKey == expectedKey, let image = image else { return }
+            guard let self = self, self.currentItemKey == expectedKey else { return }
+            self.isLoadingArtwork = false
+            guard let image = image else {
+                if self.posterImageView.image == nil {
+                    let placeholder = HubCoverFlowReflectionCache.cachedOrCreatePlaceholder(
+                        key: fallbackKey,
+                        title: fallbackTitle,
+                        subtitle: fallbackSubtitle
+                    )
+                    self.posterImageView.image = placeholder
+                    self.applyBakedReflection(for: placeholder, key: "ph|\(fallbackKey)", expectedItemKey: expectedKey)
+                }
+                return
+            }
             self.loadedRealImage = image
-            self.setDisplayedImage(image)
+            self.posterImageView.image = image
+            self.applyBakedReflection(for: image, key: reflectionKey, expectedItemKey: expectedKey)
             if self.boundIndex == capturedIndex {
                 self.onRealImageLoaded?(capturedIndex, image)
             }
         }
+        if token == nil {
+            isLoadingArtwork = false
+        }
+        tokenBag.set(token)
+    }
+
+    func reloadArtworkIfNeeded(entry: HubGalleryEntry, force: Bool) {
+        guard force || loadedRealImage == nil else { return }
+        if !force {
+            if let cached = PosterImageLoader.shared.cachedImage(
+                urlString: entry.posterURL,
+                headers: entry.headers,
+                isPrivate: entry.isPrivate,
+                title: entry.title,
+                maxPixelDimension: 540
+            ) {
+                let expectedKey = "\(entry.key)|\(entry.posterURL)|\(entry.isPrivate ? 1 : 0)"
+                currentItemKey = expectedKey
+                tokenBag.set(nil)
+                isLoadingArtwork = false
+                loadedRealImage = cached
+                posterImageView.image = cached
+                applyBakedReflection(for: cached, key: "\(entry.key)|\(entry.posterURL)", expectedItemKey: expectedKey)
+                onRealImageLoaded?(boundIndex, cached)
+                return
+            }
+            guard !isLoadingArtwork else { return }
+        }
+        bind(index: boundIndex, entry: entry, forceReload: true)
     }
 
     func resetSlot() {
         boundIndex = -1
         currentItemKey = ""
-        imageToken?.cancel()
-        imageToken = nil
+        tokenBag.set(nil)
+        isLoadingArtwork = false
         loadedRealImage = nil
+        posterImageView.image = nil
+        reflectionImageView.image = nil
         isHidden = true
     }
 
-    private func setDisplayedImage(_ image: UIImage?) {
-        posterImageView.image = image
-        reflectionImageView.image = image
+    private func applyBakedReflection(for image: UIImage, key: String, expectedItemKey: String) {
+        if let cachedRefl = HubCoverFlowReflectionCache.cachedReflection(forKey: key) {
+            reflectionImageView.image = cachedRefl
+            return
+        }
+        reflectionImageView.image = nil
+        HubCoverFlowReflectionCache.bakeReflectionAsync(for: image, key: key) { [weak self] baked in
+            guard let self = self, self.currentItemKey == expectedItemKey else { return }
+            self.reflectionImageView.image = baked
+        }
     }
 }
 
@@ -556,13 +873,24 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
     private var entries: [HubGalleryEntry] = []
     private var slots: [HubCoverFlowSlotView] = []
+    private var activeSlotPairs: [(index: Int, slot: HubCoverFlowSlotView)] = []
     private(set) var scrollPage: CGFloat = 0
     private(set) var focusedIndex: Int = 0
 
+    private var isPanning: Bool = false
     private var panStartPage: CGFloat = 0
     private var snapTargetPage: CGFloat?
+    private var snapPageVelocity: CGFloat = 0
     private var displayLink: CADisplayLink?
     private var lastTickTimestamp: CFTimeInterval = 0
+
+    private var entriesGeneration: Int = 0
+    private var cachedBoundGeneration: Int = -1
+    private var cachedWindowMin: Int = -1
+    private var cachedWindowMax: Int = -1
+    private var cachedStageWidth: CGFloat = 0
+    private var cachedStageHeight: CGFloat = 0
+    private var cachedReduceMotion: Bool = UIAccessibility.isReduceMotionEnabled
 
     var onFocusedIndexChanged: ((Int, UIImage?) -> Void)?
     var onActivateFocusedItem: ((Int, UIView?) -> Void)?
@@ -586,6 +914,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
         pan.delegate = self
+        pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
@@ -599,6 +928,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
+        cachedReduceMotion = UIAccessibility.isReduceMotionEnabled
         if newWindow == nil {
             let target = snapTargetPage
             stopSnapAnimation()
@@ -610,19 +940,38 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        cachedReduceMotion = UIAccessibility.isReduceMotionEnabled
         layoutVisibleSlots()
     }
 
     func configure(entries: [HubGalleryEntry], preferredIndex: Int?) {
+        cachedReduceMotion = UIAccessibility.isReduceMotionEnabled
+
+        // Never interrupt an active swipe or 120Hz spring settle when background artwork notifications re-invoke configure with unchanged entries.
+        if self.entries == entries, !entries.isEmpty {
+            if isPanning || snapTargetPage != nil {
+                return
+            }
+            if preferredIndex == nil || preferredIndex == focusedIndex {
+                layoutVisibleSlots()
+                prefetchNeighbors(around: focusedIndex)
+                return
+            }
+        }
+
         let previousFocusedKey: String? = (focusedIndex >= 0 && focusedIndex < self.entries.count)
             ? self.entries[focusedIndex].key
             : nil
         self.entries = entries
+        entriesGeneration &+= 1
         stopSnapAnimation()
 
         guard !entries.isEmpty else {
             scrollPage = 0
             focusedIndex = 0
+            activeSlotPairs.removeAll(keepingCapacity: true)
+            cachedWindowMin = -1
+            cachedWindowMax = -1
             for slot in slots { slot.resetSlot() }
             return
         }
@@ -640,23 +989,33 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
         focusedIndex = resolvedIndex
         scrollPage = CGFloat(resolvedIndex)
-        layoutVisibleSlots()
+        layoutVisibleSlots(forceRebind: true)
+        prefetchNeighbors(around: resolvedIndex)
         notifyFocusedArtwork()
     }
 
-    func animateToIndex(_ targetIndex: Int, animated: Bool = true) {
+    func animateToIndex(_ targetIndex: Int, animated: Bool = true, initialVelocity: CGFloat = 0) {
         guard !entries.isEmpty else { return }
         let clamped = min(max(targetIndex, 0), entries.count - 1)
-        if !animated || UIAccessibility.isReduceMotionEnabled || window == nil {
+        if !animated || cachedReduceMotion || window == nil {
             stopSnapAnimation()
             setScrollPageImmediate(CGFloat(clamped))
             return
         }
-        startSnapAnimation(to: CGFloat(clamped))
+        startSnapAnimation(to: CGFloat(clamped), initialVelocity: initialVelocity)
     }
 
     func focusedZoomSourceView() -> UIView? {
-        slots.first(where: { !$0.isHidden && $0.boundIndex == focusedIndex })?.cardContainer
+        activeSlotPairs.first(where: { $0.index == focusedIndex })?.slot.cardContainer
+    }
+
+    /// O(1) visible-slot artwork refresh without full array diffing or interrupting an active 120Hz swipe/spring.
+    func reloadMissingArtworkIfNeeded(force: Bool) {
+        guard !entries.isEmpty else { return }
+        for pair in activeSlotPairs {
+            guard pair.index >= 0, pair.index < entries.count else { continue }
+            pair.slot.reloadArtworkIfNeeded(entry: entries[pair.index], force: force)
+        }
     }
 
     // MARK: - Gesture Handling
@@ -677,6 +1036,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
         switch pan.state {
         case .began:
+            isPanning = true
             stopSnapAnimation()
             panStartPage = scrollPage
 
@@ -692,24 +1052,26 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
             updateScrollPage(rawPage, emitHapticOnCross: true)
 
         case .ended, .cancelled, .failed:
+            isPanning = false
             let vx = pan.velocity(in: self).x
             let targetIdx = HubCoverFlowMetrics.resolveReleaseIndex(
                 scrollPage: scrollPage,
                 velocityX: vx,
                 itemCount: entries.count
             )
-            animateToIndex(targetIdx, animated: true)
+            let initialPageVel = min(max(-vx / dragUnit, -14.0), 14.0)
+            animateToIndex(targetIdx, animated: true, initialVelocity: initialPageVel)
 
         default:
-            break
+            isPanning = false
         }
     }
 
     @objc private func handleTap(_ tap: UITapGestureRecognizer) {
         guard !entries.isEmpty else { return }
         let loc = tap.location(in: self)
-        let visibleSlots = slots
-            .filter { !$0.isHidden && $0.boundIndex >= 0 && $0.boundIndex < entries.count }
+        let visibleSlots = activeSlotPairs
+            .map { $0.slot }
             .sorted { $0.layer.zPosition > $1.layer.zPosition }
 
         for slot in visibleSlots {
@@ -726,7 +1088,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
         }
     }
 
-    // MARK: - Spring Settling & Slot Virtualization
+    // MARK: - 120Hz Critically-Damped Spring & Zero-Allocation Slot Hot Path
 
     private func setScrollPageImmediate(_ page: CGFloat) {
         let maxPage = CGFloat(max(0, entries.count - 1))
@@ -743,6 +1105,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
                     MarcoHaptics.selection()
                 }
                 layoutVisibleSlots()
+                prefetchNeighbors(around: nextFocus)
                 notifyFocusedArtwork()
                 return
             }
@@ -752,16 +1115,56 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
     private func notifyFocusedArtwork() {
         guard focusedIndex >= 0, focusedIndex < entries.count else { return }
-        let img = slots.first(where: { !$0.isHidden && $0.boundIndex == focusedIndex })?.loadedRealImage
+        let img = activeSlotPairs.first(where: { $0.index == focusedIndex })?.slot.loadedRealImage
         onFocusedIndexChanged?(focusedIndex, img)
     }
 
-    private func startSnapAnimation(to target: CGFloat) {
+    private func prefetchNeighbors(around center: Int) {
+        guard !entries.isEmpty else { return }
+        let lo = max(0, center - 3)
+        let hi = min(entries.count - 1, center + 3)
+        for idx in lo...hi {
+            let entry = entries[idx]
+            if let cached = PosterImageLoader.shared.cachedImage(
+                urlString: entry.posterURL,
+                headers: entry.headers,
+                isPrivate: entry.isPrivate,
+                title: entry.title,
+                maxPixelDimension: 540
+            ) {
+                let cacheKey = "\(entry.key)|\(entry.posterURL)"
+                if HubCoverFlowReflectionCache.cachedReflection(forKey: cacheKey) == nil {
+                    HubCoverFlowReflectionCache.bakeReflectionAsync(for: cached, key: cacheKey) { _ in }
+                }
+                if LibraryHubFormatters.cachedDominantAmbientColor(cacheKey: cacheKey) == nil {
+                    LibraryHubFormatters.extractDominantAmbientColorAsync(
+                        for: cached,
+                        cacheKey: cacheKey,
+                        isFavorites: entry.isFavorite
+                    ) { _ in }
+                }
+            } else if !entry.posterURL.isEmpty || !entry.title.isEmpty {
+                PosterImageLoader.shared.prefetch(
+                    urlString: entry.posterURL,
+                    headers: entry.headers,
+                    isPrivate: entry.isPrivate,
+                    title: entry.title,
+                    maxPixelDimension: 540
+                )
+            }
+        }
+    }
+
+    private func startSnapAnimation(to target: CGFloat, initialVelocity: CGFloat) {
         snapTargetPage = target
+        snapPageVelocity = initialVelocity
         lastTickTimestamp = 0
         if displayLink == nil {
             let proxy = CoverFlowDisplayLinkProxy(target: self)
             let link = CADisplayLink(target: proxy, selector: #selector(CoverFlowDisplayLinkProxy.tick(_:)))
+            if #available(iOS 15.0, *) {
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            }
             link.add(to: .main, forMode: .common)
             displayLink = link
         }
@@ -769,6 +1172,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
     private func stopSnapAnimation() {
         snapTargetPage = nil
+        snapPageVelocity = 0
         displayLink?.invalidate()
         displayLink = nil
         lastTickTimestamp = 0
@@ -781,77 +1185,117 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
         }
         let dt: CGFloat
         if lastTickTimestamp > 0 {
-            dt = CGFloat(min(max(link.timestamp - lastTickTimestamp, 1.0 / 240.0), 1.0 / 20.0))
+            dt = CGFloat(min(max(link.timestamp - lastTickTimestamp, 1.0 / 240.0), 1.0 / 30.0))
         } else {
-            dt = 1.0 / 60.0
+            let nativeStep = link.targetTimestamp - link.timestamp
+            dt = CGFloat(min(max(nativeStep > 0 ? nativeStep : (1.0 / 120.0), 1.0 / 240.0), 1.0 / 30.0))
         }
         lastTickTimestamp = link.timestamp
 
-        let diff = target - scrollPage
-        if abs(diff) < 0.004 {
+        // Exact analytical critically-damped harmonic spring preserves finger flick velocity smoothly at 120Hz.
+        let x0 = scrollPage - target
+        let v0 = snapPageVelocity
+        let omega: CGFloat = 16.0
+        let expTerm = exp(-omega * dt)
+        let c2 = v0 + omega * x0
+        let nextX = (x0 + c2 * dt) * expTerm
+        let nextV = (v0 - omega * c2 * dt) * expTerm
+        snapPageVelocity = nextV
+
+        if abs(nextX) < 0.0015 && abs(nextV) < 0.015 {
             stopSnapAnimation()
             setScrollPageImmediate(target)
             return
         }
-        let factor = 1.0 - exp(-15.0 * dt)
-        updateScrollPage(scrollPage + diff * factor, emitHapticOnCross: true)
+        updateScrollPage(target + nextX, emitHapticOnCross: true)
     }
 
-    private func layoutVisibleSlots() {
-        guard bounds.width > 10, bounds.height > 10, !entries.isEmpty else {
+    private func layoutVisibleSlots(forceRebind: Bool = false) {
+        let stageW = bounds.width
+        let stageH = bounds.height
+        guard stageW > 10, stageH > 10, !entries.isEmpty else {
             for slot in slots { slot.isHidden = true }
+            activeSlotPairs.removeAll(keepingCapacity: true)
+            cachedWindowMin = -1
+            cachedWindowMax = -1
             return
         }
 
-        let dims = HubCoverFlowMetrics.cardDimensions(forWidth: bounds.width)
+        let dims = HubCoverFlowMetrics.cardDimensions(forWidth: stageW)
         let slotTotalH = dims.cardH + 5 + dims.reflH
         let centerIdx = min(max(Int(scrollPage.rounded()), 0), entries.count - 1)
         let radius = dims.wideStage ? 3 : 2
         let minIdx = max(0, centerIdx - radius)
         let maxIdx = min(entries.count - 1, centerIdx + radius)
-        let wantedIndices = minIdx <= maxIdx ? Array(minIdx...maxIdx) : []
-        let wantedSet = Set(wantedIndices)
 
-        // Keep already-bound slots stable so images never flicker while panning.
-        var assignedSlotByIndex: [Int: HubCoverFlowSlotView] = [:]
-        var freeSlots: [HubCoverFlowSlotView] = []
-        for slot in slots {
-            if wantedSet.contains(slot.boundIndex), assignedSlotByIndex[slot.boundIndex] == nil {
-                assignedSlotByIndex[slot.boundIndex] = slot
-            } else {
-                freeSlots.append(slot)
-            }
-        }
-
-        for idx in wantedIndices where assignedSlotByIndex[idx] == nil {
-            guard let slot = freeSlots.popLast() else { break }
-            assignedSlotByIndex[idx] = slot
-        }
-
-        for unused in freeSlots {
-            unused.resetSlot()
-        }
-
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
-        let stageMidX = bounds.midX
-        let stageTopY: CGFloat = 4
+        let geometryChanged = abs(stageW - cachedStageWidth) > 0.5 || abs(stageH - cachedStageHeight) > 0.5
+        let windowChanged = minIdx != cachedWindowMin || maxIdx != cachedWindowMax
+        let needsRebind = forceRebind || windowChanged || geometryChanged || cachedBoundGeneration != entriesGeneration
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for idx in wantedIndices {
-            guard let slot = assignedSlotByIndex[idx] else { continue }
-            slot.isHidden = false
-            slot.layer.transform = CATransform3DIdentity
-            slot.bounds = CGRect(x: 0, y: 0, width: dims.cardW, height: slotTotalH)
-            slot.center = CGPoint(x: stageMidX, y: stageTopY + slotTotalH * 0.5)
-            slot.applySlotGeometry(cardW: dims.cardW, cardH: dims.cardH, reflH: dims.reflH)
-            slot.bind(index: idx, entry: entries[idx])
 
-            let delta = CGFloat(idx) - scrollPage
+        if needsRebind {
+            cachedStageWidth = stageW
+            cachedStageHeight = stageH
+            cachedWindowMin = minIdx
+            cachedWindowMax = maxIdx
+            cachedBoundGeneration = entriesGeneration
+
+            var assignedByIndex: [Int: HubCoverFlowSlotView] = [:]
+            assignedByIndex.reserveCapacity(Self.poolSize)
+            var freeSlots: [HubCoverFlowSlotView] = []
+            freeSlots.reserveCapacity(Self.poolSize)
+
+            for slot in slots {
+                let bIdx = slot.boundIndex
+                if bIdx >= minIdx, bIdx <= maxIdx, assignedByIndex[bIdx] == nil {
+                    assignedByIndex[bIdx] = slot
+                } else {
+                    freeSlots.append(slot)
+                }
+            }
+
+            if minIdx <= maxIdx {
+                for idx in minIdx...maxIdx where assignedByIndex[idx] == nil {
+                    guard let slot = freeSlots.popLast() else { break }
+                    assignedByIndex[idx] = slot
+                }
+            }
+
+            for unused in freeSlots {
+                unused.resetSlot()
+            }
+
+            let stageCenter = CGPoint(x: bounds.midX, y: 4.0 + slotTotalH * 0.5)
+            activeSlotPairs.removeAll(keepingCapacity: true)
+            if minIdx <= maxIdx {
+                for idx in minIdx...maxIdx {
+                    guard let slot = assignedByIndex[idx] else { continue }
+                    slot.isHidden = false
+                    slot.applyGeometryIfNeeded(
+                        cardW: dims.cardW,
+                        cardH: dims.cardH,
+                        reflH: dims.reflH,
+                        stageCenter: stageCenter
+                    )
+                    slot.bind(index: idx, entry: entries[idx])
+                    activeSlotPairs.append((idx, slot))
+                }
+            }
+        }
+
+        // 120Hz zero-allocation transform & visibility hot path.
+        let reduceMotion = cachedReduceMotion
+        let cardW = dims.cardW
+        let wideStage = dims.wideStage
+        for pair in activeSlotPairs {
+            let slot = pair.slot
+            let delta = CGFloat(pair.index) - scrollPage
             let pose = HubCoverFlowMetrics.computePose(
                 delta: delta,
-                cardW: dims.cardW,
-                wideStage: dims.wideStage,
+                cardW: cardW,
+                wideStage: wideStage,
                 reduceMotion: reduceMotion
             )
 
@@ -866,9 +1310,27 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
             }
             slot.layer.transform = t
             slot.layer.zPosition = pose.zPosition
-            slot.alpha = pose.cardAlpha
-            slot.dimVeilView.alpha = pose.dimVeilAlpha
-            slot.reflectionContainer.alpha = pose.reflectionAlpha
+
+            // Apply alpha on leaf card & reflection separately (allowsGroupOpacity = false) -> zero group-opacity FBO!
+            slot.cardContainer.alpha = pose.cardAlpha
+            slot.cardContainer.layer.shadowOpacity = Float(0.34 * pose.cardAlpha)
+
+            let hideVeil = pose.dimVeilAlpha <= 0.002
+            if slot.dimVeilView.isHidden != hideVeil {
+                slot.dimVeilView.isHidden = hideVeil
+            }
+            if !hideVeil {
+                slot.dimVeilView.alpha = pose.dimVeilAlpha
+            }
+
+            let effectiveReflAlpha = pose.reflectionAlpha * pose.cardAlpha
+            let hideRefl = effectiveReflAlpha <= 0.004
+            if slot.reflectionContainer.isHidden != hideRefl {
+                slot.reflectionContainer.isHidden = hideRefl
+            }
+            if !hideRefl {
+                slot.reflectionContainer.alpha = effectiveReflAlpha
+            }
         }
         CATransaction.commit()
     }
@@ -914,6 +1376,10 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
     private var entries: [HubGalleryEntry] = []
     private var isFavoritesMode: Bool = true
     private var carouselHeightConstraint: NSLayoutConstraint?
+    private var lastReadoutKey: String = ""
+    private var lastPrimaryTitle: String = ""
+    private var lastSecondaryFavorite: Bool?
+    private var activeAmbientRequestKey: String = ""
 
     var onFocusedEntryChanged: ((Int, UIColor) -> Void)?
     var onPrimaryAction: ((Int, UIView?) -> Void)?
@@ -1198,10 +1664,13 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
     }
 
     func configure(entries: [HubGalleryEntry], isFavorites: Bool, preferredIndex: Int?) {
+        let sameEntries = (self.entries == entries && self.isFavoritesMode == isFavorites)
         self.entries = entries
         self.isFavoritesMode = isFavorites
 
         if entries.isEmpty {
+            lastReadoutKey = ""
+            activeAmbientRequestKey = ""
             carouselView.isHidden = true
             readoutStack.isHidden = true
             emptyCard.isHidden = false
@@ -1222,9 +1691,12 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
             return
         }
 
-        emptyCard.isHidden = true
-        carouselView.isHidden = false
-        readoutStack.isHidden = false
+        if emptyCard.isHidden == false { emptyCard.isHidden = true }
+        if carouselView.isHidden { carouselView.isHidden = false }
+        if readoutStack.isHidden { readoutStack.isHidden = false }
+        if !sameEntries {
+            lastReadoutKey = ""
+        }
         carouselView.configure(entries: entries, preferredIndex: preferredIndex)
     }
 
@@ -1232,61 +1704,99 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
         carouselView.animateToIndex(index, animated: animated)
     }
 
+    func reloadMissingArtworkIfNeeded(force: Bool) {
+        carouselView.reloadMissingArtworkIfNeeded(force: force)
+    }
+
     private func applyFocusedReadout(at index: Int, loadedImage: UIImage?) {
         guard index >= 0, index < entries.count else { return }
         let entry = entries[index]
-        statusDot.backgroundColor = entry.statusDotColor
-        statusLeadLabel.text = entry.statusLeadText
-        statusLeadLabel.textColor = entry.statusDotColor
-        statusTrailLabel.text = entry.statusTrailText.isEmpty ? "" : "·  \(entry.statusTrailText)"
-        statusTrailLabel.isHidden = entry.statusTrailText.isEmpty
+        let readoutKey = "\(index)|\(entries.count)|\(entry.key)|\(entry.title)|\(entry.subtitle)|\(entry.metaLine)|\(entry.statusLeadText)|\(entry.statusTrailText)|\(entry.progressSummaryText)|\(entry.primaryButtonTitle)|\(entry.isFavorite ? 1 : 0)"
+        let readoutChanged = (readoutKey != lastReadoutKey)
 
-        titleLabel.text = entry.title
-        let subParts = [entry.subtitle, entry.metaLine].filter { !$0.isEmpty }
-        subtitleLabel.text = subParts.joined(separator: "  ·  ")
+        if readoutChanged {
+            lastReadoutKey = readoutKey
+            UIView.performWithoutAnimation {
+                statusDot.backgroundColor = entry.statusDotColor
+                statusLeadLabel.text = entry.statusLeadText
+                statusLeadLabel.textColor = entry.statusDotColor
+                let hideTrail = entry.statusTrailText.isEmpty
+                statusTrailLabel.text = hideTrail ? "" : "·  \(entry.statusTrailText)"
+                if statusTrailLabel.isHidden != hideTrail {
+                    statusTrailLabel.isHidden = hideTrail
+                }
 
-        if let frac = entry.progressFraction {
-            progressContainer.isHidden = false
-            currentProgressFraction = CGFloat(frac)
-            progressFillView.backgroundColor = entry.progressBarColor
-            progressSummaryLabel.text = entry.progressSummaryText
-            layoutProgressFill()
-        } else {
-            progressContainer.isHidden = true
-            currentProgressFraction = 0
+                titleLabel.text = entry.title
+                let subParts = [entry.subtitle, entry.metaLine].filter { !$0.isEmpty }
+                subtitleLabel.text = subParts.joined(separator: "  ·  ")
+
+                if let frac = entry.progressFraction {
+                    if progressContainer.isHidden { progressContainer.isHidden = false }
+                    currentProgressFraction = CGFloat(frac)
+                    progressFillView.backgroundColor = entry.progressBarColor
+                    progressSummaryLabel.text = entry.progressSummaryText
+                    layoutProgressFill()
+                } else {
+                    if !progressContainer.isHidden { progressContainer.isHidden = true }
+                    currentProgressFraction = 0
+                }
+
+                if lastPrimaryTitle != entry.primaryButtonTitle {
+                    lastPrimaryTitle = entry.primaryButtonTitle
+                    let playImg = MarcoSymbols.image("play.fill", pointSize: 13, weight: .bold)
+                    primaryCtaButton.setImage(playImg, for: .normal)
+                    primaryCtaButton.setTitle("  \(entry.primaryButtonTitle)", for: .normal)
+                }
+
+                if lastSecondaryFavorite != entry.isFavorite {
+                    lastSecondaryFavorite = entry.isFavorite
+                    if entry.isFavorite {
+                        secondaryCircleButton.setImage(
+                            MarcoSymbols.image("heart.fill", pointSize: 17, weight: .semibold, hierarchicalColor: LibraryHubFormatters.favoriteHeartColor),
+                            for: .normal
+                        )
+                        secondaryCircleButton.accessibilityLabel = "取消收藏"
+                    } else {
+                        secondaryCircleButton.setImage(
+                            MarcoSymbols.image("trash", pointSize: 16, weight: .semibold, hierarchicalColor: MarcoColors.secondaryText),
+                            for: .normal
+                        )
+                        secondaryCircleButton.accessibilityLabel = "删除观看记录"
+                    }
+                }
+
+                updatePageDots(activeIndex: index, totalCount: entries.count)
+            }
         }
 
-        let playImg = MarcoSymbols.image("play.fill", pointSize: 13, weight: .bold)
-        primaryCtaButton.setImage(playImg, for: .normal)
-        primaryCtaButton.setTitle("  \(entry.primaryButtonTitle)", for: .normal)
-
-        if entry.isFavorite {
-            secondaryCircleButton.setImage(
-                MarcoSymbols.image("heart.fill", pointSize: 17, weight: .semibold, hierarchicalColor: LibraryHubFormatters.favoriteHeartColor),
-                for: .normal
-            )
-            secondaryCircleButton.accessibilityLabel = "取消收藏"
-        } else {
-            secondaryCircleButton.setImage(
-                MarcoSymbols.image("trash", pointSize: 16, weight: .semibold, hierarchicalColor: MarcoColors.secondaryText),
-                for: .normal
-            )
-            secondaryCircleButton.accessibilityLabel = "删除观看记录"
+        let ambientKey = "\(entry.key)|\(entry.posterURL)"
+        activeAmbientRequestKey = ambientKey
+        if let cachedAmbient = LibraryHubFormatters.cachedDominantAmbientColor(cacheKey: ambientKey) {
+            onFocusedEntryChanged?(index, cachedAmbient)
+        } else if let loadedImage = loadedImage {
+            if readoutChanged {
+                onFocusedEntryChanged?(index, LibraryHubFormatters.fallbackAmbientColor(isFavorites: isFavoritesMode))
+            }
+            let capturedFavorites = isFavoritesMode
+            LibraryHubFormatters.extractDominantAmbientColorAsync(
+                for: loadedImage,
+                cacheKey: ambientKey,
+                isFavorites: capturedFavorites
+            ) { [weak self] resolvedColor in
+                guard let self = self, self.activeAmbientRequestKey == ambientKey else { return }
+                self.onFocusedEntryChanged?(index, resolvedColor)
+            }
+        } else if readoutChanged {
+            onFocusedEntryChanged?(index, LibraryHubFormatters.fallbackAmbientColor(isFavorites: isFavoritesMode))
         }
-
-        updatePageDots(activeIndex: index, totalCount: entries.count)
-
-        let ambient = LibraryHubFormatters.dominantAmbientColor(
-            for: loadedImage,
-            cacheKey: "\(entry.key)|\(entry.posterURL)",
-            isFavorites: isFavoritesMode
-        )
-        onFocusedEntryChanged?(index, ambient)
     }
 
     private func updatePageDots(activeIndex: Int, totalCount: Int) {
-        pageDotsStack.isHidden = totalCount <= 1
-        guard totalCount > 1 else { return }
+        let hideDots = totalCount <= 1
+        if pageDotsStack.isHidden != hideDots {
+            pageDotsStack.isHidden = hideDots
+        }
+        guard !hideDots else { return }
         let visibleCount = min(7, totalCount)
         let windowStart = min(max(0, activeIndex - visibleCount / 2), max(0, totalCount - visibleCount))
         let isDark = traitCollection.userInterfaceStyle != .light
@@ -1298,11 +1808,14 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
             if slot < visibleCount {
                 let itemIdx = windowStart + slot
                 let isActive = (itemIdx == activeIndex)
-                btn.isHidden = false
+                if btn.isHidden { btn.isHidden = false }
                 btn.tag = itemIdx
                 btn.backgroundColor = isActive ? activeColor : inactiveColor
-                dotWidthConstraints[slot].constant = isActive ? 22 : 5.5
-            } else {
+                let targetWidth: CGFloat = isActive ? 22 : 5.5
+                if abs(dotWidthConstraints[slot].constant - targetWidth) > 0.1 {
+                    dotWidthConstraints[slot].constant = targetWidth
+                }
+            } else if !btn.isHidden {
                 btn.isHidden = true
             }
         }
@@ -1990,17 +2503,19 @@ internal final class HubStackHistoryCardView: UIView {
     private let summaryLabel = UILabel()
 
     private var progressFraction: CGFloat = 0
-    private var imageToken: PosterImageLoadToken?
+    private let tokenBag = HubTokenCancelBag()
+    var displayedArtworkImage: UIImage? { thumbImageView.image }
 
     init(
         frame: CGRect,
         item: WatchHistoryItem,
         siteName: String,
         headers: [String: String],
-        isPrivate: Bool
+        isPrivate: Bool,
+        initialImage: UIImage? = nil
     ) {
         super.init(frame: frame)
-        setup(item: item, siteName: siteName, headers: headers, isPrivate: isPrivate)
+        setup(item: item, siteName: siteName, headers: headers, isPrivate: isPrivate, initialImage: initialImage)
     }
 
     @available(*, unavailable)
@@ -2009,10 +2524,16 @@ internal final class HubStackHistoryCardView: UIView {
     }
 
     deinit {
-        imageToken?.cancel()
+        tokenBag.cancelAll()
     }
 
-    private func setup(item: WatchHistoryItem, siteName: String, headers: [String: String], isPrivate: Bool) {
+    private func setup(
+        item: WatchHistoryItem,
+        siteName: String,
+        headers: [String: String],
+        isPrivate: Bool,
+        initialImage: UIImage?
+    ) {
         backgroundColor = UIColor(red: 0.082, green: 0.094, blue: 0.129, alpha: 1.0)
         applyContinuousCorners(20)
         layer.borderWidth = 0.9
@@ -2123,7 +2644,7 @@ internal final class HubStackHistoryCardView: UIView {
             title: item.title,
             maxPixelDimension: 540
         )
-        let initial = cached ?? PosterImageLoader.makeStudioPlaceholder(
+        let initial = initialImage ?? cached ?? PosterImageLoader.makeStudioPlaceholder(
             title: item.title,
             subtitle: ep,
             seed: item.key,
@@ -2134,7 +2655,7 @@ internal final class HubStackHistoryCardView: UIView {
         thumbImageView.image = initial
 
         guard cached == nil, (!item.poster.isEmpty || !item.title.isEmpty) else { return }
-        imageToken = PosterImageLoader.shared.loadImage(
+        let token = PosterImageLoader.shared.loadImage(
             urlString: item.poster,
             headers: headers,
             isPrivate: isPrivate,
@@ -2145,6 +2666,7 @@ internal final class HubStackHistoryCardView: UIView {
             self.backdropImageView.image = img
             self.thumbImageView.image = img
         }
+        tokenBag.set(token)
     }
 
     override func layoutSubviews() {
@@ -2182,7 +2704,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
     private let hintLabel = UILabel()
     private let deckContainer = UIView()
     private var cardHosts: [UIControl] = []
-    private var postcardTokens: [PosterImageLoadToken] = []
+    private let tokenBag = HubTokenCancelBag()
     private var currentDigest: String = ""
     private var spreadPermille: Int = 460
     private var pinchBasePermille: Int = 460
@@ -2201,7 +2723,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
     }
 
     deinit {
-        for token in postcardTokens { token.cancel() }
+        tokenBag.cancelAll()
     }
 
     private func setup() {
@@ -2295,7 +2817,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
                     guard let img = img else { return }
                     postcard?.updateArtwork(img, animated: true)
                 } {
-                    postcardTokens.append(token)
+                    tokenBag.append(token)
                 }
             }
         }
@@ -2339,8 +2861,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
     }
 
     private func clearCards() {
-        for token in postcardTokens { token.cancel() }
-        postcardTokens.removeAll()
+        tokenBag.cancelAll()
         for host in cardHosts { host.removeFromSuperview() }
         cardHosts.removeAll()
     }
@@ -2401,34 +2922,67 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
     }
 }
 
-// MARK: - Lifted Stack Card Preview Modal Sheet
+// MARK: - In-Place Lifted Stack Card Popup Overlay (Returns to Exact Origin Without Folding Sibling Cards)
 
-internal final class HubLiftedCardSheetViewController: UIViewController {
-    private let cardPreviewBuilder: () -> UIView
-    private let workTitle: String
-    private let detailSubtitle: String
-    private let primaryTitle: String
-    private let destructiveTitle: String
+internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognizerDelegate {
+    private weak var sourceView: UIView?
+    private weak var hostView: UIView?
+    private let initialOriginRect: CGRect
+
+    private let dimBackdropView = UIView()
+    private let popupPanel = UIView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let primaryButton = UIButton(type: .system)
+    private let destructiveButton = UIButton(type: .system)
+    private let liftedCardHolder = UIView()
+    private let closeButton = UIButton(type: .system)
+
+    private let tokenBag = HubTokenCancelBag()
     private let onPrimary: () -> Void
     private let onDestructive: () -> Void
+    private let onClosed: () -> Void
+
+    private var targetCardRect: CGRect = .zero
+    private var targetPanelRect: CGRect = .zero
+    private var liftedFitScale: CGFloat = 1.0
+    private var isDismissing: Bool = false
+    private var hasCompletedDismissal: Bool = false
+    private var hasPresented: Bool = false
 
     init(
+        hostView: UIView,
+        sourceView: UIView,
+        cardView: UIView,
+        artworkLoadToken: PosterImageLoadToken?,
         workTitle: String,
         detailSubtitle: String,
         primaryTitle: String,
         destructiveTitle: String,
-        cardPreviewBuilder: @escaping () -> UIView,
+        destructiveSymbol: String,
         onPrimary: @escaping () -> Void,
-        onDestructive: @escaping () -> Void
+        onDestructive: @escaping () -> Void,
+        onClosed: @escaping () -> Void
     ) {
-        self.workTitle = workTitle
-        self.detailSubtitle = detailSubtitle
-        self.primaryTitle = primaryTitle
-        self.destructiveTitle = destructiveTitle
-        self.cardPreviewBuilder = cardPreviewBuilder
+        self.hostView = hostView
+        self.sourceView = sourceView
+        self.initialOriginRect = sourceView.convert(sourceView.bounds, to: hostView)
+        self.tokenBag.set(artworkLoadToken)
         self.onPrimary = onPrimary
         self.onDestructive = onDestructive
-        super.init(nibName: nil, bundle: nil)
+        self.onClosed = onClosed
+        super.init(frame: hostView.bounds)
+        autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        accessibilityIdentifier = "marco.library.hub_lifted_overlay"
+        accessibilityViewIsModal = true
+        setup(
+            cardView: cardView,
+            workTitle: workTitle,
+            detailSubtitle: detailSubtitle,
+            primaryTitle: primaryTitle,
+            destructiveTitle: destructiveTitle,
+            destructiveSymbol: destructiveSymbol
+        )
     }
 
     @available(*, unavailable)
@@ -2436,131 +2990,522 @@ internal final class HubLiftedCardSheetViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = MarcoColors.elevatedSurface
-        navigationItem.title = "卡片品鉴"
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "收起",
-            style: .done,
-            target: self,
-            action: #selector(handleClose)
-        )
-
-        let stack = UIStackView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.axis = .vertical
-        stack.spacing = 14
-        stack.alignment = .fill
-        view.addSubview(stack)
-
-        let cardWrap = UIView()
-        cardWrap.translatesAutoresizingMaskIntoConstraints = false
-        let preview = cardPreviewBuilder()
-        preview.translatesAutoresizingMaskIntoConstraints = false
-        cardWrap.addSubview(preview)
-        NSLayoutConstraint.activate([
-            preview.topAnchor.constraint(equalTo: cardWrap.topAnchor),
-            preview.leadingAnchor.constraint(equalTo: cardWrap.leadingAnchor),
-            preview.trailingAnchor.constraint(equalTo: cardWrap.trailingAnchor),
-            preview.bottomAnchor.constraint(equalTo: cardWrap.bottomAnchor),
-            preview.heightAnchor.constraint(equalTo: preview.widthAnchor, multiplier: 1.0 / 1.56),
-        ])
-        stack.addArrangedSubview(cardWrap)
-
-        let infoCard = UIView()
-        infoCard.translatesAutoresizingMaskIntoConstraints = false
-        infoCard.backgroundColor = MarcoColors.cardSurface
-        infoCard.applyContinuousCorners(16)
-        infoCard.applyHairlineBorder()
-
-        let titleLbl = UILabel()
-        titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.text = workTitle
-        titleLbl.font = UIFont.systemFont(ofSize: 17, weight: .bold)
-        titleLbl.textColor = MarcoColors.primaryText
-        titleLbl.numberOfLines = 2
-        infoCard.addSubview(titleLbl)
-
-        let subLbl = UILabel()
-        subLbl.translatesAutoresizingMaskIntoConstraints = false
-        subLbl.text = detailSubtitle
-        subLbl.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-        subLbl.textColor = MarcoColors.secondaryText
-        subLbl.numberOfLines = 2
-        infoCard.addSubview(subLbl)
-
-        NSLayoutConstraint.activate([
-            titleLbl.topAnchor.constraint(equalTo: infoCard.topAnchor, constant: 12),
-            titleLbl.leadingAnchor.constraint(equalTo: infoCard.leadingAnchor, constant: 14),
-            titleLbl.trailingAnchor.constraint(equalTo: infoCard.trailingAnchor, constant: -14),
-
-            subLbl.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 4),
-            subLbl.leadingAnchor.constraint(equalTo: titleLbl.leadingAnchor),
-            subLbl.trailingAnchor.constraint(equalTo: titleLbl.trailingAnchor),
-            subLbl.bottomAnchor.constraint(equalTo: infoCard.bottomAnchor, constant: -12),
-        ])
-        stack.addArrangedSubview(infoCard)
-
-        let btnRow = UIStackView()
-        btnRow.axis = .horizontal
-        btnRow.spacing = 10
-        btnRow.distribution = .fillProportionally
-
-        let primaryBtn = UIButton(type: .system)
-        primaryBtn.translatesAutoresizingMaskIntoConstraints = false
-        primaryBtn.backgroundColor = MarcoColors.accentTint
-        primaryBtn.tintColor = .white
-        primaryBtn.setTitleColor(.white, for: .normal)
-        primaryBtn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .bold)
-        primaryBtn.setImage(MarcoSymbols.image("play.fill", pointSize: 13, weight: .bold, hierarchicalColor: .white), for: .normal)
-        primaryBtn.setTitle("  \(primaryTitle)", for: .normal)
-        primaryBtn.applyContinuousCorners(14)
-        primaryBtn.heightAnchor.constraint(equalToConstant: 46).isActive = true
-        primaryBtn.addTarget(self, action: #selector(handlePrimaryTap), for: .touchUpInside)
-
-        let destructBtn = UIButton(type: .system)
-        destructBtn.translatesAutoresizingMaskIntoConstraints = false
-        destructBtn.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.14)
-        destructBtn.setTitleColor(MarcoColors.destructive, for: .normal)
-        destructBtn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
-        destructBtn.setTitle(destructiveTitle, for: .normal)
-        destructBtn.applyContinuousCorners(14)
-        NSLayoutConstraint.activate([
-            destructBtn.heightAnchor.constraint(equalToConstant: 46),
-            destructBtn.widthAnchor.constraint(greaterThanOrEqualToConstant: 108),
-        ])
-        destructBtn.addTarget(self, action: #selector(handleDestructiveTap), for: .touchUpInside)
-
-        btnRow.addArrangedSubview(primaryBtn)
-        btnRow.addArrangedSubview(destructBtn)
-        stack.addArrangedSubview(btnRow)
-
-        let guide = view.safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: guide.topAnchor, constant: 14),
-            stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
-            stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -18),
-        ])
+    deinit {
+        tokenBag.cancelAll()
     }
 
-    @objc private func handleClose() {
-        dismiss(animated: true)
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil, hasPresented, !hasCompletedDismissal {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            sourceView?.alpha = 1
+            CATransaction.commit()
+        }
+    }
+
+    private func setup(
+        cardView: UIView,
+        workTitle: String,
+        detailSubtitle: String,
+        primaryTitle: String,
+        destructiveTitle: String,
+        destructiveSymbol: String
+    ) {
+        backgroundColor = .clear
+
+        dimBackdropView.frame = bounds
+        dimBackdropView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dimBackdropView.alpha = 0
+        applyBackdropColor()
+        addSubview(dimBackdropView)
+
+        let backdropTap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap))
+        dimBackdropView.addGestureRecognizer(backdropTap)
+
+        // Keep clipsToBounds = false so popupPanel's shadowPath elevation shadow is not clipped away.
+        popupPanel.backgroundColor = MarcoColors.elevatedSurface
+        popupPanel.applyContinuousCorners(26, clipsToBounds: false)
+        popupPanel.applyHairlineBorder()
+        popupPanel.layer.shadowColor = UIColor.black.cgColor
+        popupPanel.layer.shadowOpacity = 0.32
+        popupPanel.layer.shadowRadius = 28
+        popupPanel.layer.shadowOffset = CGSize(width: 0, height: 14)
+        popupPanel.alpha = 0
+        addSubview(popupPanel)
+
+        titleLabel.text = workTitle
+        titleLabel.font = UIFont.systemFont(ofSize: 16.5, weight: .bold)
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 2
+        titleLabel.lineBreakMode = .byTruncatingTail
+        popupPanel.addSubview(titleLabel)
+
+        subtitleLabel.text = detailSubtitle
+        subtitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        subtitleLabel.textColor = MarcoColors.secondaryText
+        subtitleLabel.numberOfLines = 2
+        subtitleLabel.lineBreakMode = .byTruncatingTail
+        popupPanel.addSubview(subtitleLabel)
+
+        primaryButton.backgroundColor = MarcoColors.accentTint
+        primaryButton.tintColor = .white
+        primaryButton.setTitleColor(.white, for: .normal)
+        primaryButton.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
+        primaryButton.setImage(
+            MarcoSymbols.image("play.fill", pointSize: 12.5, weight: .bold, hierarchicalColor: .white),
+            for: .normal
+        )
+        primaryButton.setTitle("  \(primaryTitle)", for: .normal)
+        primaryButton.applyContinuousCorners(14)
+        primaryButton.accessibilityIdentifier = "marco.library.hub_lifted_primary_btn"
+        primaryButton.addTarget(self, action: #selector(handlePrimaryTap), for: .touchUpInside)
+        popupPanel.addSubview(primaryButton)
+
+        destructiveButton.backgroundColor = MarcoColors.destructive.withAlphaComponent(0.14)
+        destructiveButton.tintColor = MarcoColors.destructive
+        destructiveButton.setTitleColor(MarcoColors.destructive, for: .normal)
+        destructiveButton.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        destructiveButton.setImage(
+            MarcoSymbols.image(destructiveSymbol, pointSize: 13.5, weight: .semibold, hierarchicalColor: MarcoColors.destructive),
+            for: .normal
+        )
+        destructiveButton.setTitle("  \(destructiveTitle)", for: .normal)
+        destructiveButton.applyContinuousCorners(14)
+        destructiveButton.layer.borderWidth = 0.75
+        destructiveButton.layer.borderColor = MarcoColors.destructive.withAlphaComponent(0.24).cgColor
+        destructiveButton.accessibilityIdentifier = "marco.library.hub_lifted_destructive_btn"
+        destructiveButton.addTarget(self, action: #selector(handleDestructiveTap), for: .touchUpInside)
+        popupPanel.addSubview(destructiveButton)
+
+        liftedCardHolder.backgroundColor = .clear
+        liftedCardHolder.layer.shadowColor = UIColor.black.cgColor
+        liftedCardHolder.layer.shadowOpacity = 0.34
+        liftedCardHolder.layer.shadowRadius = 16
+        liftedCardHolder.layer.shadowOffset = CGSize(width: 0, height: -3)
+        addSubview(liftedCardHolder)
+
+        cardView.translatesAutoresizingMaskIntoConstraints = true
+        cardView.isUserInteractionEnabled = false
+        cardView.frame = CGRect(origin: .zero, size: initialOriginRect.size)
+        cardView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        liftedCardHolder.addSubview(cardView)
+
+        closeButton.backgroundColor = UIColor(white: 0.08, alpha: 0.68)
+        closeButton.tintColor = .white
+        closeButton.setImage(
+            MarcoSymbols.image("xmark", pointSize: 12, weight: .bold, hierarchicalColor: .white),
+            for: .normal
+        )
+        closeButton.applyContinuousCorners(15)
+        closeButton.layer.borderWidth = 0.7
+        closeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.26).cgColor
+        closeButton.accessibilityLabel = "放回卡片"
+        closeButton.accessibilityIdentifier = "marco.library.hub_lifted_close_btn"
+        closeButton.alpha = 0
+        closeButton.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)
+        liftedCardHolder.addSubview(closeButton)
+
+        let cardTap = UITapGestureRecognizer(target: self, action: #selector(handleCardTap))
+        cardTap.delegate = self
+        liftedCardHolder.addGestureRecognizer(cardTap)
+
+        let pullPan = UIPanGestureRecognizer(target: self, action: #selector(handlePullPan(_:)))
+        pullPan.delegate = self
+        pullPan.maximumNumberOfTouches = 1
+        addGestureRecognizer(pullPan)
+
+        computeTargetGeometry()
+    }
+
+    private func applyBackdropColor() {
+        let isDark = traitCollection.userInterfaceStyle != .light
+        dimBackdropView.backgroundColor = UIColor.black.withAlphaComponent(isDark ? 0.56 : 0.38)
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            applyBackdropColor()
+            popupPanel.applyHairlineBorder()
+        }
+    }
+
+    private func computeTargetGeometry() {
+        let hostInsets = hostView?.safeAreaInsets ?? safeAreaInsets
+        let safeRect = bounds.inset(by: hostInsets)
+        let originW = max(180, initialOriginRect.width)
+        let originH = max(110, initialOriginRect.height)
+
+        let panelPad: CGFloat = 10
+        let buttonH: CGFloat = 46
+        let hasSub = !(subtitleLabel.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let subGap: CGFloat = hasSub ? 4 : 0
+
+        let maxCardW = max(220, safeRect.width - 16 - panelPad * 2)
+        let provisionalW = min(originW, maxCardW)
+        let provisionalContentW = max(180, provisionalW + panelPad * 2 - 28)
+        let provisionalTitleH = ceil(titleLabel.sizeThatFits(CGSize(width: provisionalContentW, height: 48)).height)
+        let provisionalSubH: CGFloat = hasSub ? ceil(subtitleLabel.sizeThatFits(CGSize(width: provisionalContentW, height: 40)).height) : 0
+        let chromeH = panelPad + 12 + provisionalTitleH + subGap + provisionalSubH + 14 + buttonH + 14
+        let availPopupH = max(220, safeRect.height - 20)
+        let maxCardH = max(92, availPopupH - chromeH)
+
+        // Portrait keeps 1:1 card size (liftedFitScale == 1.0); compact landscape scales down smoothly so both buttons never clip.
+        liftedFitScale = min(1.0, min(maxCardW / originW, maxCardH / originH))
+        let targetCardW = (originW * liftedFitScale).rounded()
+        let targetCardH = (originH * liftedFitScale).rounded()
+
+        let popupW = max(targetCardW + panelPad * 2, min(260, safeRect.width - 16)).rounded()
+        let contentW = max(180, popupW - 28)
+
+        let titleH = ceil(titleLabel.sizeThatFits(CGSize(width: contentW, height: 48)).height)
+        let subH: CGFloat = hasSub ? ceil(subtitleLabel.sizeThatFits(CGSize(width: contentW, height: 40)).height) : 0
+
+        let cardBottomOffset = panelPad + targetCardH
+        let titleY = cardBottomOffset + 12
+        let subY = titleY + titleH + subGap
+        let buttonsY = subY + subH + 14
+        let popupH = (buttonsY + buttonH + 14).rounded()
+
+        // Keep horizontally aligned with the original tapped card (crucial for iPad split pane) and gently lift in-place.
+        let minCenterX = safeRect.minX + popupW * 0.5 + 8
+        let maxCenterX = safeRect.maxX - popupW * 0.5 - 8
+        let targetCenterX: CGFloat
+        if minCenterX <= maxCenterX {
+            targetCenterX = min(max(initialOriginRect.midX, minCenterX), maxCenterX)
+        } else {
+            targetCenterX = safeRect.midX
+        }
+
+        let desiredCardMinY = initialOriginRect.minY - 14
+        let desiredPanelMinY = desiredCardMinY - panelPad
+        let verticalMargin: CGFloat = safeRect.height < 420 ? 10 : 14
+        let minPanelY = safeRect.minY + verticalMargin
+        let maxPanelY = max(minPanelY, safeRect.maxY - popupH - verticalMargin)
+        let clampedPanelMinY = min(max(desiredPanelMinY, minPanelY), maxPanelY)
+
+        targetPanelRect = CGRect(
+            x: (targetCenterX - popupW * 0.5).rounded(),
+            y: clampedPanelMinY.rounded(),
+            width: popupW,
+            height: popupH
+        )
+        targetCardRect = CGRect(
+            x: (targetPanelRect.midX - targetCardW * 0.5).rounded(),
+            y: (targetPanelRect.minY + panelPad).rounded(),
+            width: targetCardW,
+            height: targetCardH
+        )
+
+        popupPanel.bounds = CGRect(origin: .zero, size: targetPanelRect.size)
+        popupPanel.center = CGPoint(x: targetPanelRect.midX, y: targetPanelRect.midY)
+        popupPanel.layer.shadowPath = UIBezierPath(roundedRect: popupPanel.bounds, cornerRadius: 26).cgPath
+
+        titleLabel.frame = CGRect(x: 14, y: titleY, width: contentW, height: titleH)
+        subtitleLabel.isHidden = !hasSub
+        subtitleLabel.frame = CGRect(x: 14, y: subY, width: contentW, height: subH)
+
+        let btnGap: CGFloat = 10
+        let singleBtnW = ((contentW - btnGap) * 0.5).rounded()
+        primaryButton.frame = CGRect(x: 14, y: buttonsY, width: singleBtnW, height: buttonH)
+        destructiveButton.frame = CGRect(
+            x: 14 + singleBtnW + btnGap,
+            y: buttonsY,
+            width: contentW - singleBtnW - btnGap,
+            height: buttonH
+        )
+
+        liftedCardHolder.bounds = CGRect(origin: .zero, size: initialOriginRect.size)
+        liftedCardHolder.center = CGPoint(x: initialOriginRect.midX, y: initialOriginRect.midY)
+        liftedCardHolder.layer.shadowPath = UIBezierPath(roundedRect: liftedCardHolder.bounds, cornerRadius: 18).cgPath
+        closeButton.frame = CGRect(x: liftedCardHolder.bounds.width - 40, y: 10, width: 30, height: 30)
+    }
+
+    func present() {
+        guard !hasPresented else { return }
+        hasPresented = true
+
+        // Hide ONLY the tapped original card; all sibling cards in the stack remain stationary and unfolded.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sourceView?.alpha = 0
+        CATransaction.commit()
+
+        let panelStartOffsetY = (initialOriginRect.minY - targetCardRect.minY) * 0.28 + 12
+        popupPanel.transform = CGAffineTransform(translationX: 0, y: panelStartOffsetY).scaledBy(x: 0.94, y: 0.94)
+        popupPanel.alpha = 0
+
+        let targetCenter = CGPoint(x: targetCardRect.midX, y: targetCardRect.midY)
+        let targetScale = CGAffineTransform(scaleX: liftedFitScale, y: liftedFitScale)
+
+        if UIAccessibility.isReduceMotionEnabled {
+            dimBackdropView.alpha = 1
+            popupPanel.transform = .identity
+            popupPanel.alpha = 1
+            liftedCardHolder.center = targetCenter
+            liftedCardHolder.transform = targetScale
+            liftedCardHolder.layer.shadowOpacity = 0.44
+            liftedCardHolder.layer.shadowRadius = 24
+            liftedCardHolder.layer.shadowOffset = CGSize(width: 0, height: 12)
+            closeButton.alpha = 1
+            closeButton.transform = .identity
+            return
+        }
+
+        UIView.animate(
+            withDuration: 0.24,
+            delay: 0,
+            options: [.curveEaseOut, .allowUserInteraction]
+        ) {
+            self.dimBackdropView.alpha = 1
+        }
+
+        UIView.animate(
+            withDuration: 0.40,
+            delay: 0,
+            usingSpringWithDamping: 0.84,
+            initialSpringVelocity: 0.55,
+            options: [.curveEaseOut, .allowUserInteraction]
+        ) {
+            self.liftedCardHolder.center = targetCenter
+            self.liftedCardHolder.transform = targetScale
+            self.liftedCardHolder.layer.shadowOpacity = 0.44
+            self.liftedCardHolder.layer.shadowRadius = 24
+            self.liftedCardHolder.layer.shadowOffset = CGSize(width: 0, height: 12)
+            self.popupPanel.transform = .identity
+            self.popupPanel.alpha = 1
+            self.closeButton.alpha = 1
+            self.closeButton.transform = .identity
+        }
+    }
+
+    private func liveReturnRect() -> CGRect {
+        if let src = sourceView, let host = hostView, src.window != nil, src.bounds.width > 10, src.bounds.height > 10 {
+            return src.convert(src.bounds, to: host)
+        }
+        return initialOriginRect
+    }
+
+    private func completeDismissal(extraCompletion: (() -> Void)? = nil) {
+        guard !hasCompletedDismissal else { return }
+        hasCompletedDismissal = true
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sourceView?.alpha = 1
+        CATransaction.commit()
+        removeFromSuperview()
+        onClosed()
+        extraCompletion?()
+    }
+
+    func dismissReturningToOrigin(animated: Bool = true, completion: (() -> Void)? = nil) {
+        guard !isDismissing else { return }
+        isDismissing = true
+        tokenBag.cancelAll()
+        isUserInteractionEnabled = false
+
+        let returnRect = liveReturnRect()
+        guard animated && !UIAccessibility.isReduceMotionEnabled else {
+            completeDismissal(extraCompletion: completion)
+            return
+        }
+
+        let panelExitOffsetY = (returnRect.minY - targetCardRect.minY) * 0.22 + 8
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            options: [.curveEaseIn, .beginFromCurrentState]
+        ) {
+            self.dimBackdropView.alpha = 0
+            self.popupPanel.alpha = 0
+            self.popupPanel.transform = CGAffineTransform(translationX: 0, y: panelExitOffsetY).scaledBy(x: 0.94, y: 0.94)
+            self.closeButton.alpha = 0
+            self.closeButton.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        }
+
+        UIView.animate(
+            withDuration: 0.36,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.35,
+            options: [.curveEaseInOut, .beginFromCurrentState]
+        ) {
+            self.liftedCardHolder.center = CGPoint(x: returnRect.midX, y: returnRect.midY)
+            self.liftedCardHolder.transform = .identity
+            self.liftedCardHolder.layer.shadowOpacity = 0.34
+            self.liftedCardHolder.layer.shadowRadius = 16
+            self.liftedCardHolder.layer.shadowOffset = CGSize(width: 0, height: -3)
+        } completion: { [weak self, weak src = sourceView] _ in
+            if let self = self {
+                self.completeDismissal(extraCompletion: completion)
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                src?.alpha = 1
+                CATransaction.commit()
+            }
+        }
+    }
+
+    func dismissImmediately() {
+        guard !hasCompletedDismissal else { return }
+        isDismissing = true
+        tokenBag.cancelAll()
+        isUserInteractionEnabled = false
+        layer.removeAllAnimations()
+        liftedCardHolder.layer.removeAllAnimations()
+        popupPanel.layer.removeAllAnimations()
+        dimBackdropView.layer.removeAllAnimations()
+        closeButton.layer.removeAllAnimations()
+        completeDismissal()
+    }
+
+    private func dismissForAction(scaleOut: Bool, action: @escaping () -> Void) {
+        guard !isDismissing else { return }
+        isDismissing = true
+        tokenBag.cancelAll()
+        isUserInteractionEnabled = false
+
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            completeDismissal(extraCompletion: action)
+            return
+        }
+
+        let returnRect = liveReturnRect()
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState]
+        ) {
+            self.dimBackdropView.alpha = 0
+            self.popupPanel.alpha = 0
+            self.popupPanel.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            self.closeButton.alpha = 0
+            if scaleOut {
+                // Destructive action: shrink and fade out the removed card smoothly.
+                self.liftedCardHolder.alpha = 0
+                self.liftedCardHolder.transform = CGAffineTransform(scaleX: self.liftedFitScale * 0.90, y: self.liftedFitScale * 0.90)
+            } else {
+                // Primary action: keep card opaque and dock smoothly onto its stack slot before zoom push (zero blank-hole flash).
+                self.liftedCardHolder.center = CGPoint(x: returnRect.midX, y: returnRect.midY)
+                self.liftedCardHolder.transform = .identity
+            }
+        } completion: { [weak self, weak src = sourceView] _ in
+            if let self = self {
+                self.completeDismissal(extraCompletion: action)
+            } else {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                src?.alpha = 1
+                CATransaction.commit()
+            }
+        }
+    }
+
+    // MARK: - Actions & Pull-Down Gesture
+
+    @objc private func handleBackdropTap() {
+        MarcoHaptics.selection()
+        dismissReturningToOrigin(animated: true)
+    }
+
+    @objc private func handleCloseTap() {
+        MarcoHaptics.selection()
+        dismissReturningToOrigin(animated: true)
+    }
+
+    @objc private func handleCardTap() {
+        MarcoHaptics.selection()
+        dismissReturningToOrigin(animated: true)
     }
 
     @objc private func handlePrimaryTap() {
         MarcoHaptics.selection()
-        let action = onPrimary
-        dismiss(animated: true) {
-            action()
-        }
+        dismissForAction(scaleOut: false, action: onPrimary)
     }
 
     @objc private func handleDestructiveTap() {
         MarcoHaptics.warning()
-        let action = onDestructive
-        dismiss(animated: true) {
-            action()
+        dismissForAction(scaleOut: true, action: onDestructive)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer {
+            let v = pan.velocity(in: self)
+            return abs(v.y) >= abs(v.x) * 0.9
         }
+        return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer is UITapGestureRecognizer {
+            if let v = touch.view, v === closeButton || v.isDescendant(of: closeButton) {
+                return false
+            }
+        }
+        if gestureRecognizer is UIPanGestureRecognizer {
+            if let v = touch.view,
+               v === primaryButton || v.isDescendant(of: primaryButton) ||
+               v === destructiveButton || v.isDescendant(of: destructiveButton) ||
+               v === closeButton || v.isDescendant(of: closeButton)
+            {
+                return false
+            }
+        }
+        return true
+    }
+
+    @objc private func handlePullPan(_ pan: UIPanGestureRecognizer) {
+        guard !isDismissing else { return }
+        let translation = pan.translation(in: self)
+        let dy = translation.y
+
+        switch pan.state {
+        case .changed:
+            let effectiveY: CGFloat = dy >= 0 ? dy : dy * 0.22
+            let progress = min(max(dy / 160.0, 0), 1)
+            let scale = liftedFitScale * (1.0 - progress * 0.04)
+            liftedCardHolder.center = CGPoint(x: targetCardRect.midX, y: targetCardRect.midY + effectiveY)
+            liftedCardHolder.transform = CGAffineTransform(scaleX: scale, y: scale)
+            popupPanel.transform = CGAffineTransform(translationX: 0, y: effectiveY * 0.85).scaledBy(
+                x: 1.0 - progress * 0.04,
+                y: 1.0 - progress * 0.04
+            )
+            popupPanel.alpha = max(0.0, 1.0 - progress * 1.15)
+            dimBackdropView.alpha = max(0.0, 1.0 - progress * 0.85)
+            closeButton.alpha = max(0.0, 1.0 - progress * 1.4)
+
+        case .ended, .cancelled, .failed:
+            let vy = pan.velocity(in: self).y
+            if dy > 64 || vy > 460 {
+                MarcoHaptics.selection()
+                dismissReturningToOrigin(animated: true)
+            } else {
+                UIView.animate(
+                    withDuration: 0.34,
+                    delay: 0,
+                    usingSpringWithDamping: 0.84,
+                    initialSpringVelocity: 0.4,
+                    options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.liftedCardHolder.center = CGPoint(x: self.targetCardRect.midX, y: self.targetCardRect.midY)
+                    self.liftedCardHolder.transform = CGAffineTransform(scaleX: self.liftedFitScale, y: self.liftedFitScale)
+                    self.popupPanel.transform = .identity
+                    self.popupPanel.alpha = 1
+                    self.dimBackdropView.alpha = 1
+                    self.closeButton.alpha = 1
+                }
+            }
+
+        default:
+            break
+        }
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        dismissReturningToOrigin(animated: true)
+        return true
     }
 }
