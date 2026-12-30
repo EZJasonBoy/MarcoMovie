@@ -8169,6 +8169,182 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertIn(token, hub_views_src, f"LibraryHubGalleryAndCardsViews.swift missing 120Hz token {token}")
         self.assertIn("stageCell.reloadMissingArtworkIfNeeded(force: force)", lib_src)
 
+    def test_issue_402_large_catpaw_bundle_64mb_limit_and_live_node_boot(self) -> None:
+        """Issue #402: CatPawOpen bundles > 16 MB (up to 64 MB) must pass download, DoH, staging, migration, LAN/picker, and NodeMobile host.cjs boot."""
+        catpaw_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Runtimes" / "CatpawSourceHost.swift"
+        ).read_text(encoding="utf-8")
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        doh_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "DohResolver.swift"
+        ).read_text(encoding="utf-8")
+        resilient_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "ResilientHttpClient.swift"
+        ).read_text(encoding="utf-8")
+        decoder_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "ConfigDecoder.swift"
+        ).read_text(encoding="utf-8")
+        lan_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "LanConfigServer.swift"
+        ).read_text(encoding="utf-8")
+        zip_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "MarcoZipArchiveReader.swift"
+        ).read_text(encoding="utf-8")
+
+        # 1. Single source of truth 64 MB cap across Swift download, DoH, staging, migration, ZIP, and LAN
+        self.assertIn("public static let maxBundleBytes: Int = 64 * 1024 * 1024", catpaw_src)
+        self.assertIn("public static var maxBundleLimitMB: Int { maxBundleBytes / (1024 * 1024) }", catpaw_src)
+        self.assertIn('case "bundle_size":', catpaw_src)
+        self.assertNotIn("16 * 1024 * 1024", catpaw_src, "CatpawSourceHost.swift must not keep legacy 16 MB bundle caps")
+        self.assertNotIn("16 MB", catpaw_src, "CatpawSourceHost.swift must not keep legacy '16 MB' error strings")
+        self.assertNotIn("16 * 1024 * 1024", cms_src, "CmsClient.swift must not keep legacy 16 MB default caps")
+        self.assertNotIn('"CatPaw 服务包超过 16 MB 限制"', cms_src)
+        self.assertIn("private static let maxHttpResponseBytes = ChecksumSource.maxBundleBytes + 65_536", doh_src)
+        self.assertIn('MarcoError.invalidFormat("直连响应体积超过 \\(ChecksumSource.maxBundleLimitMB) MB 上限")', doh_src)
+        self.assertNotIn("maxHttpResponseBytes = 16 * 1024 * 1024", doh_src)
+        self.assertIn("public static let checksumDownloadTimeoutSeconds: TimeInterval = 60.0", cms_src)
+        self.assertIn("resourceTimeout: max(timeoutSeconds * 2, Self.checksumDownloadTimeoutSeconds)", cms_src)
+        self.assertIn("allowExtendedTransfer: Bool = false", resilient_src)
+        self.assertIn("perIpTimeoutCapSeconds: allowExtendedTransfer ? timeout : nil", resilient_src)
+        self.assertIn("func performBoundedData(", resilient_src)
+        self.assertIn("public struct ExtendedTransferRedirectError", resilient_src)
+        self.assertIn("allowExtendedTransfer: allowExtendedTransfer", cms_src)
+        self.assertIn("stopOnExtendedRedirect: true", cms_src)
+        self.assertIn("let promoteScriptBudget = isScriptDepot && totalTimeoutSeconds >= 3.0", cms_src)
+        self.assertIn("public static func boundedDecompressDeflate(", decoder_src)
+        self.assertIn("public static func startsWithJsonAfterComments(", decoder_src)
+        self.assertIn("ConfigDecoder.startsWithJsonAfterComments(", cms_src)
+        self.assertIn("maxSingleEntryBytes: Int = ChecksumSource.maxBundleBytes", zip_src)
+        self.assertIn("maxLanUploadPayloadBytes = 104 * 1024 * 1024", lan_src)
+        self.assertIn(".js,.cjs,", lan_src)
+        self.assertIn("f.size > 64 * 1024 * 1024", lan_src)
+        self.assertIn("candidateRawText.utf8.count > ChecksumSource.maxBundleBytes", lan_src)
+
+        # 2. Local file pickers & AI Workshop align with 64 MB cap and route CatPaw bundles via CatpawSourceHost
+        for rel in (
+            "Sources/MarcoMovieIOS/Features/Library/AddResourceLibraryViewController.swift",
+            "Sources/MarcoMovieIOS/Features/Settings/SettingsDetailViewControllers.swift",
+            "Sources/MarcoMovieIOS/Features/Settings/AiSourceWorkshopViewController.swift",
+        ):
+            src = (IOS_DIR / rel).read_text(encoding="utf-8")
+            self.assertIn("ChecksumSource.maxBundleBytes", src, f"{rel} must use ChecksumSource.maxBundleBytes")
+            self.assertNotIn("maxBytes: 32 * 1024 * 1024", src, f"{rel} must not keep legacy 32 MB picker cap")
+        add_lib_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "AddResourceLibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("&& !CatpawSourceHost.isBundle(text)", add_lib_src)
+        workshop_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiMultiFormatSourceBuilderService.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("if CatpawSourceHost.isBundle(text)", workshop_src)
+        self.assertIn("host.installBundle(", workshop_src)
+
+        # 3. Live Node.js regression: host.cjs must boot a 25 MB CatPawOpen index.cjs (> 16 MB) with 384 MB V8 heap and reject > 64 MB with bundle_size
+        import shutil
+        node_bin = shutil.which("node")
+        with tempfile.TemporaryDirectory(prefix="marco_issue402_catpaw_") as tmp:
+            tmp_path = Path(tmp)
+            catpaw_dir = tmp_path / "catpaw"
+            prepare_ios.sync_catpaw_assets(dst_dir=catpaw_dir)
+            host_cjs_src = (catpaw_dir / "host.cjs").read_text(encoding="utf-8")
+            self.assertIn(
+                "if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw Error('bundle_size');",
+                host_cjs_src,
+                "Synced host.cjs must raise staged bundle size limit to 64 MB",
+            )
+            self.assertIn(
+                "resourceLimits: { maxOldGenerationSizeMb: kind === 'drpy' ? 128 : 384 },",
+                host_cjs_src,
+                "Synced host.cjs must raise CatPaw worker V8 heap limit to 384 MB",
+            )
+            self.assertNotIn(
+                "if (!stat.isFile() || stat.size > 16 * 1024 * 1024) throw Error('bundle_size');",
+                host_cjs_src,
+                "Synced host.cjs must NOT keep legacy 16 MB bundle_size gate",
+            )
+
+            if node_bin:
+                import hashlib
+                import http.client
+                import time
+
+                # 25 MB valid CatPawOpen bundle (exceeds legacy 16 MB limit)
+                header = (
+                    "let srv;\n"
+                    "async function start() {\n"
+                    "  srv = global.catServerFactory((req, res) => {\n"
+                    "    const urlPath = (req.url || '/').split('?')[0];\n"
+                    "    if (urlPath === '/t4') {\n"
+                    "      res.writeHead(200, {'Content-Type': 'application/json'});\n"
+                    "      res.end(JSON.stringify({sites: [{key: 'cat402', name: 'CatPawOpen 25MB', type: 4, api: 'http://127.0.0.1:3000/api/spider/cat402/1'}]}));\n"
+                    "    } else {\n"
+                    "      res.writeHead(404); res.end('nope');\n"
+                    "    }\n"
+                    "  });\n"
+                    "  await new Promise((r, j) => { srv.once('error', j); srv.listen(3000, '0.0.0.0', r); });\n"
+                    "}\n"
+                    "async function stop() { if (srv) await new Promise(r => srv.close(r)); }\n"
+                    "module.exports = { start, stop };\n"
+                    "/*"
+                ).encode("utf-8")
+                footer = b"*/\n"
+                bundle_25mb = header + (b" " * (25 * 1024 * 1024)) + footer
+                self.assertGreater(len(bundle_25mb), 25 * 1024 * 1024)
+                h_ok = hashlib.sha256(bundle_25mb).hexdigest()
+                (tmp_path / h_ok).mkdir(parents=True, exist_ok=True)
+                (tmp_path / h_ok / "index.cjs").write_bytes(bundle_25mb)
+
+                # Oversized 65 MB bundle must fail with HTTP 503 reason=bundle_size
+                h_oversized = "a" * 64
+                (tmp_path / h_oversized).mkdir(parents=True, exist_ok=True)
+                with open(tmp_path / h_oversized / "index.cjs", "wb") as f:
+                    f.truncate(65 * 1024 * 1024)
+
+                ready_file = tmp_path / "ready.json"
+                host_script = catpaw_dir / "host.cjs"
+                proc = subprocess.Popen(
+                    [node_bin, str(host_script), str(tmp_path), str(ready_file)],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                try:
+                    for _ in range(160):
+                        if ready_file.is_file() or proc.poll() is not None:
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(ready_file.is_file(), f"host.cjs failed to start (rc={proc.poll()})")
+                    ready = json.loads(ready_file.read_text(encoding="utf-8"))
+                    port, secret = int(ready["port"]), str(ready["secret"])
+
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                    conn.request("GET", f"/{secret}/{h_ok}/t4")
+                    r_ok = conn.getresponse()
+                    body_ok = r_ok.read().decode("utf-8")
+                    self.assertEqual(r_ok.status, 200, f"25 MB CatPawOpen bundle must boot and return /t4 200, got HTTP {r_ok.status}: {body_ok}")
+                    parsed_ok = json.loads(body_ok)
+                    self.assertEqual(parsed_ok["sites"][0]["key"], "cat402")
+
+                    conn.request("GET", f"/{secret}/{h_oversized}/t4")
+                    r_over = conn.getresponse()
+                    body_over = r_over.read().decode("utf-8")
+                    self.assertEqual(r_over.status, 503, f"65 MB bundle must fail with 503, got HTTP {r_over.status}: {body_over}")
+                    parsed_over = json.loads(body_over)
+                    self.assertEqual(parsed_over.get("reason"), "bundle_size")
+                    conn.close()
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=2)
+                    for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                        if pipe is not None:
+                            pipe.close()
+
 
 if __name__ == "__main__":
     unittest.main()

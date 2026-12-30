@@ -251,7 +251,7 @@ public class MarcoBaseSettingsTableController: UITableViewController {
 
     /// Coordinated security-scoped reader for `UIDocumentPickerViewController` URLs (handles unmaterialized
     /// iCloud Drive / WeChat / Quark / Baidu FileProvider items cleanly with a hard byte cap).
-    static func readSecurityScopedData(from url: URL, maxBytes: Int64 = 32 * 1024 * 1024) throws -> Data {
+    static func readSecurityScopedData(from url: URL, maxBytes: Int64 = Int64(ChecksumSource.maxBundleBytes)) throws -> Data {
         let secured = url.startAccessingSecurityScopedResource()
         defer {
             if secured {
@@ -3610,7 +3610,7 @@ extension CloudSyncAndLanSettingsViewController: UIDocumentPickerDelegate {
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
         do {
-            let data = try Self.readSecurityScopedData(from: url, maxBytes: 32 * 1024 * 1024)
+            let data = try Self.readSecurityScopedData(from: url, maxBytes: Int64(ChecksumSource.maxBundleBytes))
             let raw = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !raw.isEmpty else {
                 showMessage(title: "恢复失败", message: "所选文件为空或编码格式无效。")

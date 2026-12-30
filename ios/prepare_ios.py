@@ -1880,6 +1880,18 @@ def _patch_ios_catpaw_host(host_path: Path) -> None:
     )
     text = _patch_replace_once(text, dash_record_anchor, dash_record_replacement, "host.cjs dash+xml recordPlayedUrls")
 
+    # 13. Raise staged CatPaw/DRPY bundle size limit from 16 MB -> 64 MB so modern CatPawOpen
+    #     dist/index.js bundles (24 MB+) boot without failing with HTTP 503 bundle_size (Issue #402).
+    bundle_size_anchor = "if (!stat.isFile() || stat.size > 16 * 1024 * 1024) throw Error('bundle_size');"
+    bundle_size_replacement = "if (!stat.isFile() || stat.size > 64 * 1024 * 1024) throw Error('bundle_size');"
+    text = _patch_replace_once(text, bundle_size_anchor, bundle_size_replacement, "host.cjs bundle size cap 64MB")
+
+    # 14. Raise CatPaw worker V8 old-generation heap ceiling from 256 MB -> 384 MB so 24-64 MB
+    #     UTF-8 Chinese bundles have safe Ignition/TwoByteString headroom under --jitless (Issue #402).
+    v8_heap_anchor = "resourceLimits: { maxOldGenerationSizeMb: kind === 'drpy' ? 128 : 256 },"
+    v8_heap_replacement = "resourceLimits: { maxOldGenerationSizeMb: kind === 'drpy' ? 128 : 384 },"
+    text = _patch_replace_once(text, v8_heap_anchor, v8_heap_replacement, "host.cjs catpaw worker heap 384MB")
+
     host_path.write_text(_IOS_CATPAW_PATCH_MARKER + "\n" + text, encoding="utf-8")
 
 
