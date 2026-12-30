@@ -1896,6 +1896,7 @@ public final class CmsClient: @unchecked Sendable {
     ) async throws -> ResolvedSubscriptionInput {
         var trimmedUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
         var trimmedText = rawTextInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        var rawPreservedText = rawTextInput
 
         // Gracefully handle pasted JSON/M3U/XML/script/CatPaw bundle in the URL field or a URL in the JSON field
         // without allocating multi-hundred-MB `[Character]` buffers on 24-64 MB CatPaw bundles.
@@ -1914,6 +1915,7 @@ public final class CmsClient: @unchecked Sendable {
                 || trimmedUrl.contains("#EXTINF")
                 || trimmedUrl.contains(",#genre#")
         ) {
+            rawPreservedText = urlInput
             trimmedText = trimmedUrl
             trimmedUrl = ""
         } else if trimmedUrl.isEmpty
@@ -1930,6 +1932,7 @@ public final class CmsClient: @unchecked Sendable {
         {
             trimmedUrl = trimmedText
             trimmedText = ""
+            rawPreservedText = ""
         }
 
         let walkDeadline = Date().addingTimeInterval(max(0.5, totalTimeoutSeconds))
@@ -1939,18 +1942,29 @@ public final class CmsClient: @unchecked Sendable {
         let initial: CmsConfig
         if !trimmedText.isEmpty {
             rootOrigin = CmsParser.extractAndNormalizeUrl(trimmedUrl)
-            let unpacked = ConfigDecoder.unpackConfigText(trimmedText)
-            if CatpawSourceHost.isBundle(unpacked) {
+            if CatpawSourceHost.isBundle(rawPreservedText) {
                 let installFetcher = catpawFallbackBundleFetcher(isPrivate: isPrivate, storage: storage)
                 rootRaw = try await catpawHost.installBundle(
-                    code: unpacked,
+                    code: rawPreservedText,
                     sourceUrl: rootOrigin.isEmpty ? nil : rootOrigin,
                     storage: isPrivate ? nil : storage,
                     fetcher: installFetcher,
                     installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
                 )
             } else {
-                rootRaw = unpacked
+                let unpacked = ConfigDecoder.unpackConfigText(trimmedText)
+                if CatpawSourceHost.isBundle(unpacked) {
+                    let installFetcher = catpawFallbackBundleFetcher(isPrivate: isPrivate, storage: storage)
+                    rootRaw = try await catpawHost.installBundle(
+                        code: unpacked,
+                        sourceUrl: rootOrigin.isEmpty ? nil : rootOrigin,
+                        storage: isPrivate ? nil : storage,
+                        fetcher: installFetcher,
+                        installTimeoutSeconds: Self.catpawInstallTimeoutSeconds
+                    )
+                } else {
+                    rootRaw = unpacked
+                }
             }
             initial = try CmsParser.parseConfig(
                 rootRaw,

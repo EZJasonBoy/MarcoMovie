@@ -8238,7 +8238,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         workshop_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiMultiFormatSourceBuilderService.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("if CatpawSourceHost.isBundle(text)", workshop_src)
+        self.assertIn("if CatpawSourceHost.isBundle(rawDecoded)", workshop_src)
         self.assertIn("host.installBundle(", workshop_src)
 
         # 3. Live Node.js regression: host.cjs must boot a 25 MB CatPawOpen index.cjs (> 16 MB) with 384 MB V8 heap and reject > 64 MB with bundle_size

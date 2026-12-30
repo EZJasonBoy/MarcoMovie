@@ -865,13 +865,14 @@ public final class AiMultiFormatSourceBuilderService: @unchecked Sendable {
         companionConfigCode: String?,
         into state: inout IngestAccumulator
     ) async throws {
-        let text = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDecoded = ConfigDecoder.decodeText(data)
+        let text = rawDecoded.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
-        if CatpawSourceHost.isBundle(text) {
+        if CatpawSourceHost.isBundle(rawDecoded) {
             let host = cmsClient?.catpawSourceHost ?? .shared
             let normalizedT4 = try await host.installBundle(
-                code: text,
+                code: rawDecoded,
                 sourceUrl: nil,
                 companionConfigCode: companionConfigCode,
                 storage: isPrivateSpace ? nil : storage,
