@@ -1685,4 +1685,122 @@ final class V16SourceHeroKuaiyingHudAndDolbyTests: XCTestCase {
             XCTAssertFalse(msg.contains("16 MB"), "Must not mention legacy 16 MB limit: \(msg)")
         }
     }
+
+    func testHomePosterCardPresentationUnificationAndViewingJournalDailyDurations() throws {
+        // 1. Pure rating remarks ("评分: 8.9") + doubanScore 8.9 + empty year/area under "year_area" mode:
+        //    rating appears ONCE ("8.9"), top-right badge is nil (zero duplicate!), subtitle never leaks "评分: 8.9"
+        let mulhollandRaw = CmsVideo(
+            id: "vod_mulholland",
+            title: "穆赫兰道",
+            remarks: "评分: 8.9",
+            doubanScore: 8.9
+        )
+        let preHydration = HeroEditorialMetadataResolver.resolvePosterCardPresentation(
+            video: mulhollandRaw,
+            siteName: "量子资源",
+            subtitleMode: "year_area"
+        )
+        XCTAssertEqual(preHydration.rating, "8.9")
+        XCTAssertNil(preHydration.badge, "Pure rating remarks must NOT duplicate into top-right poster badge")
+        XCTAssertNil(preHydration.subtitle, "Pure rating remarks must NOT leak into year_area subtitle")
+
+        // Once Douban fast metadata hydrates year & area, subtitle updates to "2001 · 美国 / 法国"
+        let doubanMeta = StylizedTitleLogoService.DoubanFastMetadataResult(
+            subjectId: "1292217",
+            canonicalTitle: "穆赫兰道",
+            originalTitle: "Mulholland Dr.",
+            year: "2001",
+            area: "美国 / 法国",
+            mediaCategory: "电影",
+            genres: "剧情 / 悬疑 / 惊悚",
+            directors: "大卫·林奇",
+            actors: "娜奥米·沃茨",
+            intro: "好莱坞梦境迷局",
+            rating: 8.4,
+            hdPosterUrl: ""
+        )
+        let postHydration = HeroEditorialMetadataResolver.resolvePosterCardPresentation(
+            video: mulhollandRaw,
+            siteName: "量子资源",
+            subtitleMode: "year_area",
+            doubanMeta: doubanMeta
+        )
+        XCTAssertEqual(postHydration.rating, "8.9")
+        XCTAssertNil(postHydration.badge)
+        XCTAssertEqual(postHydration.subtitle, "2001 · 美国 / 法国")
+
+        // 2. Integer rating remarks ("评分: 9" like "梦响年代") must extract 9.0 into bottom-left rating and strip badge/subtitle
+        let integerScoreVid = CmsVideo(
+            id: "vod_mengxiang",
+            title: "梦响年代",
+            remarks: "评分: 9"
+        )
+        let intPres = HeroEditorialMetadataResolver.resolvePosterCardPresentation(
+            video: integerScoreVid,
+            siteName: "主力片源",
+            subtitleMode: "year_area"
+        )
+        XCTAssertEqual(intPres.rating, "9.0")
+        XCTAssertNil(intPres.badge)
+        XCTAssertNil(intPres.subtitle)
+
+        // 3. Mixed status + rating remarks ("更新至12集 | 评分: 8.8" & "全24集 ｜ 评分: 9") keep episode status in top-right badge, score in bottom-left rating, and year · area in subtitle
+        let mixedVid = CmsVideo(
+            id: "vod_series_12",
+            title: "我们生活在南京",
+            remarks: "更新至12集 | 评分: 8.8",
+            year: "2026",
+            area: "大陆"
+        )
+        let mixedPres = HeroEditorialMetadataResolver.resolvePosterCardPresentation(
+            video: mixedVid,
+            siteName: "主力片源",
+            subtitleMode: "year_area"
+        )
+        XCTAssertEqual(mixedPres.badge, "更新至12集")
+        XCTAssertEqual(mixedPres.rating, "8.8")
+        XCTAssertEqual(mixedPres.subtitle, "2026 · 中国大陆")
+
+        let fullWidthPipeVid = CmsVideo(
+            id: "vod_series_24",
+            title: "庆余年",
+            remarks: "全24集 ｜ 评分: 9",
+            year: "2024",
+            area: "中国大陆"
+        )
+        let fullWidthPres = HeroEditorialMetadataResolver.resolvePosterCardPresentation(
+            video: fullWidthPipeVid,
+            siteName: "主力片源",
+            subtitleMode: "year_area"
+        )
+        XCTAssertEqual(fullWidthPres.badge, "全24集")
+        XCTAssertEqual(fullWidthPres.rating, "9.0")
+        XCTAssertEqual(fullWidthPres.subtitle, "2024 · 中国大陆")
+
+        // 4. ViewingJournal dailyDuration(forDayID:) & dailyDurations(from:through:) for 7-day calendar strip & 28-day heatmap
+        var journal = ViewingJournal()
+        let tz = TimeZone(identifier: "Asia/Shanghai") ?? .current
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = tz
+        let anchorNoon = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 14, minute: 30)))
+        journal.append(
+            key: "pub_site::vid_1",
+            credits: ViewingCredits(workID: "pub_site::vid_1", genres: ["剧情", "科幻"], actors: [], directors: []),
+            milliseconds: 60_000,
+            ending: anchorNoon,
+            timeZone: tz
+        )
+        journal.append(
+            key: "pub_site::vid_1",
+            credits: ViewingCredits(workID: "pub_site::vid_1", genres: ["剧情", "科幻"], actors: [], directors: []),
+            milliseconds: 30_000,
+            ending: anchorNoon.addingTimeInterval(60),
+            timeZone: tz
+        )
+        let dayId = 20260615
+        XCTAssertEqual(journal.dailyDuration(forDayID: dayId), 90_000)
+        let rangeMap = journal.dailyDurations(from: 20260614, through: dayId)
+        XCTAssertEqual(rangeMap[dayId], 90_000)
+        XCTAssertNil(rangeMap[20260614])
+    }
 }

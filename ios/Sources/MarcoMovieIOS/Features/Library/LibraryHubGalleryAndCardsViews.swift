@@ -2710,7 +2710,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
     private var pinchBasePermille: Int = 460
 
     var onSpreadPermilleChanged: ((Int, Bool) -> Void)?
-    var onSelectCardIndex: ((Int, UIView) -> Void)?
+    var onSelectCardIndex: ((Int, UIView, UIView?) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2727,6 +2727,8 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
     }
 
     private func setup() {
+        clipsToBounds = false
+        contentView.clipsToBounds = false
         contentView.backgroundColor = .clear
         accessibilityIdentifier = "marco.library.hub_pinch_stack"
 
@@ -2739,6 +2741,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
 
         deckContainer.translatesAutoresizingMaskIntoConstraints = false
         deckContainer.backgroundColor = .clear
+        deckContainer.clipsToBounds = false
         contentView.addSubview(deckContainer)
 
         NSLayoutConstraint.activate([
@@ -2888,15 +2891,24 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
         let originX = ((contentView.bounds.width - geom.cardW) * 0.5).rounded()
         for (idx, host) in cardHosts.enumerated() {
             let y = CGFloat(idx) * geom.stepY
+            let savedTransform = host.transform
+            if !savedTransform.isIdentity {
+                host.transform = .identity
+            }
             host.frame = CGRect(x: originX, y: y, width: geom.cardW, height: geom.cardH)
             host.layer.zPosition = CGFloat(idx)
             host.layer.shadowPath = UIBezierPath(roundedRect: host.bounds, cornerRadius: 18).cgPath
+            if !savedTransform.isIdentity {
+                host.transform = savedTransform
+            }
         }
     }
 
     @objc private func handleCardTap(_ sender: UIControl) {
         MarcoHaptics.selection()
-        onSelectCardIndex?(sender.tag, sender)
+        let idx = sender.tag
+        let frontNeighbor: UIView? = (idx + 1 < cardHosts.count) ? cardHosts[idx + 1] : nil
+        onSelectCardIndex?(idx, sender, frontNeighbor)
     }
 
     @objc private func handlePinch(_ pinch: UIPinchGestureRecognizer) {
@@ -2926,8 +2938,10 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
 
 internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognizerDelegate {
     private weak var sourceView: UIView?
+    private weak var frontNeighborView: UIView?
     private weak var hostView: UIView?
     private let initialOriginRect: CGRect
+    private let initialFrontNeighborRect: CGRect?
 
     private let dimBackdropView = UIView()
     private let popupPanel = UIView()
@@ -2952,7 +2966,6 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
     private var hasPresented: Bool = false
     private var activePresentAnimator: UIViewPropertyAnimator?
     private var activeReturnAnimator: UIViewPropertyAnimator?
-    private var handoffWorkItem: DispatchWorkItem?
     private var panBaseBackdropAlpha: CGFloat = 1.0
     private var panBasePanelAlpha: CGFloat = 1.0
     private var panBaseCloseAlpha: CGFloat = 1.0
@@ -2960,6 +2973,7 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
     init(
         hostView: UIView,
         sourceView: UIView,
+        frontNeighborView: UIView? = nil,
         cardView: UIView,
         artworkLoadToken: PosterImageLoadToken?,
         workTitle: String,
@@ -2973,6 +2987,7 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
     ) {
         self.hostView = hostView
         self.sourceView = sourceView
+        self.frontNeighborView = frontNeighborView
         self.cardView = cardView
         let rawOrigin = sourceView.convert(sourceView.bounds, to: hostView)
         let safeW = rawOrigin.width > 10 ? rawOrigin.width : max(260, min(hostView.bounds.width - 32, 360))
@@ -2983,6 +2998,11 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
             width: safeW,
             height: safeH
         )
+        if let neighbor = frontNeighborView, neighbor.bounds.width > 10, neighbor.bounds.height > 10 {
+            self.initialFrontNeighborRect = neighbor.convert(neighbor.bounds, to: hostView)
+        } else {
+            self.initialFrontNeighborRect = nil
+        }
         self.tokenBag.set(artworkLoadToken)
         self.onPrimary = onPrimary
         self.onDestructive = onDestructive
@@ -3012,14 +3032,14 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil, hasPresented, !hasCompletedDismissal {
-            handoffWorkItem?.cancel()
-            handoffWorkItem = nil
             activePresentAnimator?.stopAnimation(true)
             activePresentAnimator = nil
             activeReturnAnimator?.stopAnimation(true)
             activeReturnAnimator = nil
+            sourceView?.layer.removeAllAnimations()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            sourceView?.transform = .identity
             sourceView?.alpha = 1
             CATransaction.commit()
         }
@@ -3233,7 +3253,7 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
         let buttonsY = subY + subH + 14
         let popupH = (buttonsY + buttonH + 14).rounded()
 
-        // Keep horizontally aligned with the original tapped card (crucial for iPad split pane) and gently lift in-place.
+        // Keep horizontally aligned with the original tapped card (crucial for iPad split pane) and pull card cleanly out of its stack pocket.
         let minCenterX = safeRect.minX + popupW * 0.5 + 8
         let maxCenterX = safeRect.maxX - popupW * 0.5 - 8
         let targetCenterX: CGFloat
@@ -3243,7 +3263,14 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
             targetCenterX = safeRect.midX
         }
 
-        let desiredCardMinY = initialOriginRect.minY - 14
+        let pocketClearedMinY: CGFloat
+        if let frontRect = initialFrontNeighborRect {
+            // Pull the card up enough to clear the front pocket lip when vertical safe-area headroom allows.
+            pocketClearedMinY = min(initialOriginRect.minY - 24, frontRect.minY - targetCardH - 4)
+        } else {
+            pocketClearedMinY = initialOriginRect.minY - 18
+        }
+        let desiredCardMinY = max(initialOriginRect.minY - 168, pocketClearedMinY)
         let desiredPanelMinY = desiredCardMinY - panelPad
         let verticalMargin: CGFloat = safeRect.height < 420 ? 10 : 14
         let minPanelY = safeRect.minY + verticalMargin
@@ -3339,6 +3366,7 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
         // Hide ONLY the tapped original card; all sibling cards in the stack remain stationary and unfolded.
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        sourceView?.transform = .identity
         sourceView?.alpha = 0
         CATransaction.commit()
 
@@ -3390,20 +3418,34 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
 
     private func liveReturnRect() -> CGRect {
         if let src = sourceView, let host = hostView, src.window != nil, src.bounds.width > 10, src.bounds.height > 10 {
-            return src.convert(src.bounds, to: host)
+            let saved = src.transform
+            if !saved.isIdentity {
+                src.transform = .identity
+            }
+            let converted = src.convert(src.bounds, to: host)
+            if !saved.isIdentity {
+                src.transform = saved
+            }
+            return converted
         }
         return initialOriginRect
+    }
+
+    private func liveFrontPocketMinY() -> CGFloat? {
+        if let neighbor = frontNeighborView, let host = hostView, neighbor.window != nil, neighbor.bounds.height > 10 {
+            return neighbor.convert(neighbor.bounds, to: host).minY
+        }
+        return initialFrontNeighborRect?.minY
     }
 
     private func completeDismissal(extraCompletion: (() -> Void)? = nil) {
         guard !hasCompletedDismissal else { return }
         hasCompletedDismissal = true
-        handoffWorkItem?.cancel()
-        handoffWorkItem = nil
         activePresentAnimator = nil
         activeReturnAnimator = nil
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        sourceView?.transform = .identity
         sourceView?.alpha = 1
         CATransaction.commit()
         removeFromSuperview()
@@ -3415,7 +3457,6 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
         guard !isDismissing else { return }
         isDismissing = true
         tokenBag.cancelAll()
-        isUserInteractionEnabled = false
         freezeInFlightAnimations()
 
         let returnRect = liveReturnRect()
@@ -3426,13 +3467,57 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
 
         let destCenter = CGPoint(x: returnRect.midX, y: returnRect.midY)
         let currentCenter = liftedCardHolder.center
+        let curTransform = liftedCardHolder.transform
+        let curScaleX = max(0.2, hypot(curTransform.a, curTransform.c))
+        let curScaleY = max(0.2, hypot(curTransform.b, curTransform.d))
+        let curHalfH = liftedCardHolder.bounds.height * curScaleY * 0.5
+        let curMaxY = currentCenter.y + curHalfH
+
         let travelY = destCenter.y - currentCenter.y
         let travelDist = hypot(destCenter.x - currentCenter.x, travelY)
         let returnDuration: TimeInterval = travelDist > 80 ? 0.28 : 0.23
-        let handoffDelay = max(0.12, returnDuration - 0.05)
 
-        // Smoothly fade lifted + inner postcard shadows to 0 so sourceView's stack shadow takes over without double-shadow pop.
-        animateHolderShadow(toOpacity: 0.0, toRadius: 12, toOffset: CGSize(width: 0, height: -2), duration: returnDuration * 0.85)
+        // Seed the real in-deck `sourceView` (which sits at its true zPosition BEHIND `cardHosts[idx + 1...]`)
+        // at the exact current lifted position & scale so it glides directly UNDER the lower stack cards with zero end-pop!
+        var seededInDeckSource = false
+        if let src = sourceView, let deckSup = src.superview, src.window != nil {
+            let curCenterInDeck = deckSup.convert(currentCenter, from: self)
+            let tx = curCenterInDeck.x - src.center.x
+            let ty = curCenterInDeck.y - src.center.y
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            src.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: curScaleX, y: curScaleY)
+            src.alpha = 1
+            CATransaction.commit()
+            seededInDeckSource = true
+        }
+
+        let pocketMinY = liveFrontPocketMinY()
+        let clearedFrontPocket = (pocketMinY == nil) || (curMaxY <= (pocketMinY! + 3.0))
+
+        if seededInDeckSource && clearedFrontPocket {
+            // Card is above the lower neighbor's top lip: hand off 100% to `sourceView` immediately at t = 0
+            // so the descending card slides physically behind the lower cards (including wavy stamp teeth & shadows).
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            liftedCardHolder.alpha = 0
+            liftedCardHolder.isHidden = true
+            CATransaction.commit()
+        } else {
+            animateHolderShadow(toOpacity: 0.0, toRadius: 12, toOffset: CGSize(width: 0, height: -2), duration: returnDuration * 0.5)
+            if seededInDeckSource {
+                // Top-of-screen card that already overlapped the lower neighbor while lifted:
+                // dissolve the foreground overlay copy during the FIRST 42% of the glide while both copies
+                // follow the exact same spring animator, so the final 58% of the tuck and landing are 100% behind the lower cards.
+                UIView.animate(
+                    withDuration: min(0.11, returnDuration * 0.42),
+                    delay: 0,
+                    options: [.curveEaseInOut, .beginFromCurrentState]
+                ) {
+                    self.liftedCardHolder.alpha = 0
+                }
+            }
+        }
 
         // Preserve popupPanel's drag momentum direction so it never reverses upward against a downward pull.
         let curPanelTY = popupPanel.transform.ty
@@ -3450,7 +3535,7 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
             self.closeButton.transform = CGAffineTransform(scaleX: 0.80, y: 0.80)
         }
 
-        // Critically-damped return glide with preserved drag velocity — crisp arrival with zero sluggish tail.
+        // Critically-damped return glide driving BOTH `sourceView` (in-deck behind lower cards) and `liftedCardHolder`.
         let normVy: CGFloat
         if abs(travelY) > 8, abs(releaseVelocityY) > 20 {
             normVy = min(max(releaseVelocityY / travelY, 0.0), 8.0)
@@ -3460,8 +3545,13 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
         let timing = UISpringTimingParameters(dampingRatio: 0.96, initialVelocity: CGVector(dx: 0, dy: normVy))
         let animator = UIViewPropertyAnimator(duration: returnDuration, timingParameters: timing)
         animator.addAnimations {
-            self.liftedCardHolder.center = destCenter
-            self.liftedCardHolder.transform = .identity
+            if seededInDeckSource {
+                self.sourceView?.transform = .identity
+            }
+            if !self.liftedCardHolder.isHidden {
+                self.liftedCardHolder.center = destCenter
+                self.liftedCardHolder.transform = .identity
+            }
         }
         animator.addCompletion { [weak self, weak src = sourceView] _ in
             if let self = self {
@@ -3469,31 +3559,13 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
             } else {
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
+                src?.transform = .identity
                 src?.alpha = 1
                 CATransaction.commit()
             }
         }
         activeReturnAnimator = animator
         animator.startAnimation()
-
-        // Final-50ms seamless z-order handoff: once card is aligned within ~1-2pt of returnRect, reveal real sourceView
-        // underneath and crossfade liftedCardHolder so overlapping lower stack cards smoothly cover the tucked edge without popping!
-        let handoff = DispatchWorkItem { [weak self] in
-            guard let self = self, !self.hasCompletedDismissal else { return }
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            self.sourceView?.alpha = 1
-            CATransaction.commit()
-            UIView.animate(
-                withDuration: 0.06,
-                delay: 0,
-                options: [.curveEaseOut, .beginFromCurrentState]
-            ) {
-                self.liftedCardHolder.alpha = 0
-            }
-        }
-        handoffWorkItem = handoff
-        DispatchQueue.main.asyncAfter(deadline: .now() + handoffDelay, execute: handoff)
     }
 
     func dismissImmediately() {
@@ -3501,13 +3573,12 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
         isDismissing = true
         tokenBag.cancelAll()
         isUserInteractionEnabled = false
-        handoffWorkItem?.cancel()
-        handoffWorkItem = nil
         activePresentAnimator?.stopAnimation(true)
         activePresentAnimator = nil
         activeReturnAnimator?.stopAnimation(true)
         activeReturnAnimator = nil
         layer.removeAllAnimations()
+        sourceView?.layer.removeAllAnimations()
         liftedCardHolder.layer.removeAllAnimations()
         cardView.layer.removeAllAnimations()
         popupPanel.layer.removeAllAnimations()

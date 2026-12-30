@@ -3939,11 +3939,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "collectionView.showsVerticalScrollIndicator = false",
             "collectionView.automaticallyAdjustsScrollIndicatorInsets = false",
             "video.sanitizedRemarks",
-            "video.sanitizedTag",
+            "HeroEditorialMetadataResolver.resolvePosterCardPresentation(",
             ".marcoPosterArtworkDidResolve",
             "reloadVisibleArtworkIfNeeded()",
         ):
             self.assertIn(token, home_src, f"HomeViewController.swift missing V26 token {token}")
+        badges_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "MediaBadges.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("video.sanitizedTag", badges_src)
         self.assertNotIn(
             "extraRightIndicatorInset",
             home_src,
@@ -7879,7 +7883,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "MarcoGlassSegmentedBar",
             "MarcoRollingNumberView",
             "analyzeViewingReportAndRecommend(",
-            "AI 实验室 · 类型画像与荐片",
+            "AI 观影画像与智能荐片",
         ):
             self.assertIn(token, viewing_vc_src, f"ViewingYearViewController.swift missing {token}")
 
@@ -8344,6 +8348,98 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                     for pipe in (proc.stdin, proc.stdout, proc.stderr):
                         if pipe is not None:
                             pipe.close()
+
+    def test_ios27_liquid_glass_hub_tuck_settings_report_and_home_card_unification_guardrails(self) -> None:
+        """Guardrails for floating Hub switcher header, behind-neighbor stack card tuck return, Rex Liquid Glass Settings, iOS 27 multi-chart Viewing Report, and unified Home poster cards."""
+        # 1. RootNavigationCoordinator hides solid UINavigationBar for FavoritesHistoryHubViewController & ViewingYearViewController
+        nav_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("(viewController is FavoritesHistoryHubViewController)", nav_src)
+        self.assertIn("(viewController is ViewingYearViewController)", nav_src)
+
+        # 2. FavoritesHistoryHubViewController floating Liquid Glass capsule switcher & behind-neighbor tuck return
+        lib_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "trackStyle: .floatingCapsule",
+            'floatingBackButton.accessibilityIdentifier = "marco.library.hub_back"',
+            "segmentedBar.centerXAnchor.constraint(equalTo: hostContent.centerXAnchor)",
+            "nav.setNavigationBarHidden(true, animated: animated)",
+            "frontNeighborView: frontNeighborView",
+        ):
+            self.assertIn(token, lib_src, f"LibraryViewController.swift missing {token}")
+
+        cards_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryHubGalleryAndCardsViews.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "let frontNeighbor: UIView? = (idx + 1 < cardHosts.count) ? cardHosts[idx + 1] : nil",
+            "private weak var frontNeighborView: UIView?",
+            "let savedTransform = host.transform",
+            "src.transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: curScaleX, y: curScaleY)",
+        ):
+            self.assertIn(token, cards_src, f"LibraryHubGalleryAndCardsViews.swift missing {token}")
+
+        # 3. Rex pure native Liquid Glass Settings page (backdrop + 4 quick-experience tiles + 24pt frosted group cards)
+        glass_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "AdaptiveGlassView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public final class MarcoLiquidGlassBackdropView:", glass_src)
+        self.assertIn("public final class MarcoLiquidGlassCardView:", glass_src)
+
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private let liquidBackdropView = MarcoLiquidGlassBackdropView()",
+            "private final class SettingsLiquidQuickTileControl: UIControl",
+            "marco.settings.quick.playback",
+            "marco.settings.quick.av",
+            "marco.settings.quick.controls",
+            "marco.settings.quick.ai_subtitle",
+            "prefersCenteredCompactTitle: true",
+        ):
+            self.assertIn(token, settings_src, f"SettingsSplitViewController.swift missing {token}")
+
+        # 4. iOS 27 Liquid Glass multi-chart Viewing Report (7-day calendar strip, 24h dot timeline, bar chart, genre donut, 28d heatmap, AI card)
+        report_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "ViewingYearViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private final class ViewingHourlyDotTimelineView: UIView",
+            "private final class ViewingPeriodBarChart: UIControl",
+            "private final class ViewingGenreDonutChartView: UIView",
+            "marco.viewing.calendar_day.",
+            "marco.viewing.ai_card",
+            "return report == nil ? 0 : 5",
+        ):
+            self.assertIn(token, report_src, f"ViewingYearViewController.swift missing {token}")
+
+        # 5. Home poster card badge/rating/year_area unification & real-time visible PosterCardCell hydration
+        badges_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "MediaBadges.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", badges_src))
+        for token in (
+            "public struct PosterCardDisplayPresentation: Equatable, Sendable",
+            "public static func extractEmbeddedClauseRating(",
+            "public static func stripRatingFragmentsFromRemarks(",
+            "public static func resolvePosterCardPresentation(",
+        ):
+            self.assertIn(token, badges_src, f"MediaBadges.swift missing {token}")
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private func makeGridPosterCardModel(",
+            "posterCell.syncEnrichedModel(",
+            "private func prewarmInitialCatalogGridMetadataIfNeeded()",
+            "private func enqueueCatalogGridVideoHydrationIfNeeded(",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
 
 
 if __name__ == "__main__":

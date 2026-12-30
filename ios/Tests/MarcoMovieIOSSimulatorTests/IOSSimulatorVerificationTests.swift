@@ -10921,6 +10921,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         hubVC.view.layoutIfNeeded()
 
+        XCTAssertTrue(
+            hubNav.isNavigationBarHidden,
+            "FavoritesHistoryHubViewController must hide solid UINavigationBar in favor of floating Liquid Glass header"
+        )
         XCTAssertEqual(
             hubVC.segmentedBarFrameForTesting.height,
             38.0,
@@ -10933,14 +10937,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             accuracy: 1.5,
             "Segmented header container must stay compact at 44pt"
         )
+        XCTAssertEqual(
+            hubVC.segmentedBarFrameForTesting.midX,
+            hubVC.segmentedHeaderFrameForTesting.width * 0.5,
+            accuracy: 2.0,
+            "Floating Favorites/History capsule switcher must be horizontally centered"
+        )
         XCTAssertGreaterThanOrEqual(
             hubVC.collectionViewFrameForTesting.height,
             200.0,
-            "Favorites/History collectionView must occupy remaining viewport height below the 44pt header"
+            "Favorites/History collectionView must occupy full viewport height"
         )
-        XCTAssertGreaterThanOrEqual(
+        XCTAssertLessThanOrEqual(
             hubVC.collectionViewFrameForTesting.minY,
-            hubVC.segmentedHeaderFrameForTesting.maxY - 1.0
+            hubVC.segmentedHeaderFrameForTesting.minY,
+            "CollectionView must extend full-bleed underneath the floating Liquid Glass top header"
         )
 
         hubVC.selectHubSegment(.history, animated: true)

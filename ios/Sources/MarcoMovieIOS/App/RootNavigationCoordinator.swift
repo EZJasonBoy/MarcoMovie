@@ -3018,9 +3018,12 @@ public final class RootNavigationCoordinator: UIViewController,
             || (viewController is VideoDetailViewController)
             || (viewController is ActorProfileViewController)
             || (viewController is SplitMiniPlayerViewController)
+            || (viewController is FavoritesHistoryHubViewController)
+            || (viewController is ViewingYearViewController)
             || (viewController is DynamicIslandSplitStageTransitionable)
             || isRootTabPage
         navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated)
+        MarcoInteractivePopCoordinator.ensureActive(on: navigationController)
         if !shouldHideNavBar {
             navigationController.navigationBar.prefersLargeTitles = false
         }

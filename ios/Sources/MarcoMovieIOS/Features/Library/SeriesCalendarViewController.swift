@@ -176,6 +176,7 @@ final class SeriesCalendarViewController: UITableViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        navigationController?.setNavigationBarHidden(false, animated: animated)
         reload()
         calendar.reconcile(store)
         if calendar.enabled {

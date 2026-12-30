@@ -1194,8 +1194,12 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
     private let leftBrowserContainer = UIView()
     private let ambientBackdropView = HubAmbientGlowBackdropView()
-    private let segmentedHeaderContainer = UIView()
-    private let segmentedBar = MarcoGlassSegmentedBar(titles: ["收藏片单", "观看历史"])
+    private let segmentedHeaderContainer = MarcoGlassContainerView(spacing: 10)
+    private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
+    private let floatingBackButton = UIButton(type: .system)
+    private let segmentedBar = MarcoGlassSegmentedBar(titles: ["收藏", "历史"], trackStyle: .floatingCapsule)
+    private let floatingActionGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
+    private let floatingActionButton = UIButton(type: .system)
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<HubSection, HubItem>!
 
@@ -1204,7 +1208,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
     private let rightPlaceholderView = makeLibraryEmptyStateView(
         symbol: "rectangle.split.2x1",
         title: "选择影片查看详情",
-        subtitle: "在左侧切换「收藏片单」或「观看历史」，轻点收藏可同屏浏览详情，轻点历史立即回原站点线路续播。"
+        subtitle: "在左侧切换「收藏」或「历史」，轻点收藏可同屏浏览详情，轻点历史立即回原站点线路续播。"
     )
     private var embeddedDetailNav: UINavigationController?
     private var isSplitLayoutActive: Bool = false
@@ -1289,6 +1293,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
         setupSplitContainersAndHeader()
         setupCollectionView()
+        leftBrowserContainer.bringSubviewToFront(segmentedHeaderContainer)
         setupUndoToastBar()
         configureDataSource()
         segmentedBar.setSelectedIndex(activeSegment.rawValue, animated: false)
@@ -1324,7 +1329,12 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        navigationController?.setNavigationBarHidden(false, animated: animated)
+        if let nav = navigationController {
+            nav.setNavigationBarHidden(true, animated: animated)
+            MarcoInteractivePopCoordinator.install(on: nav)
+            MarcoInteractivePopCoordinator.ensureActive(on: nav)
+        }
+        updateFloatingBackButtonVisibility()
         updateSplitPaneGeometry(animated: false)
         let persistedMode = LibraryCollectionLayoutMode.fromStored(store.storage.libraryCollectionLayoutMode())
         let persistedSpread = store.storage.favoritesStackSpreadPermille()
@@ -1356,6 +1366,11 @@ public class FavoritesHistoryHubViewController: UIViewController,
         dismissLiftedCardOverlayImmediately()
     }
 
+    public override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        collectionView?.collectionViewLayout.invalidateLayout()
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         updateSplitPaneGeometry(animated: false)
@@ -1367,6 +1382,9 @@ public class FavoritesHistoryHubViewController: UIViewController,
         if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
             updateSplitPaneGeometry(animated: true)
             collectionView?.collectionViewLayout.invalidateLayout()
+        }
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            updateNavigationHeaderActions()
         }
     }
 
@@ -1386,6 +1404,39 @@ public class FavoritesHistoryHubViewController: UIViewController,
         guard let overlay = activeLiftedCardOverlay else { return }
         activeLiftedCardOverlay = nil
         overlay.dismissImmediately()
+    }
+
+    @objc private func handleFloatingBackTapped() {
+        MarcoHaptics.selection()
+        if let nav = navigationController, nav.viewControllers.count > 1 {
+            nav.popViewController(animated: true)
+        } else if presentingViewController != nil {
+            dismiss(animated: true)
+        }
+    }
+
+    @objc private func handleFloatingContextActionTapped() {
+        MarcoHaptics.selection()
+        switch activeSegment {
+        case .favorites:
+            openSeriesCalendar()
+        case .history:
+            if !historyItems.isEmpty {
+                confirmClearAll()
+            }
+        }
+    }
+
+    private func updateFloatingBackButtonVisibility() {
+        let canPop = (navigationController?.viewControllers.count ?? 0) > 1
+        let canDismiss = (presentingViewController != nil) && ((navigationController?.viewControllers.first === self) || navigationController == nil)
+        floatingBackGlass.isHidden = !(canPop || canDismiss)
+        let backInk: UIColor = traitCollection.userInterfaceStyle == .light ? .label : .white
+        floatingBackButton.tintColor = backInk
+        floatingBackButton.setImage(
+            MarcoSymbols.image("chevron.left", pointSize: 15.5, weight: .semibold, hierarchicalColor: backInk),
+            for: .normal
+        )
     }
 
     // MARK: - Layout & Split Pane Setup
@@ -1418,6 +1469,20 @@ public class FavoritesHistoryHubViewController: UIViewController,
         segmentedHeaderContainer.setContentCompressionResistancePriority(.required, for: .vertical)
         leftBrowserContainer.addSubview(segmentedHeaderContainer)
 
+        floatingBackGlass.translatesAutoresizingMaskIntoConstraints = false
+        floatingBackGlass.layer.shadowColor = UIColor.black.cgColor
+        floatingBackGlass.layer.shadowOpacity = 0.22
+        floatingBackGlass.layer.shadowRadius = 10
+        floatingBackGlass.layer.shadowOffset = CGSize(width: 0, height: 4)
+        segmentedHeaderContainer.contentView.addSubview(floatingBackGlass)
+
+        floatingBackButton.translatesAutoresizingMaskIntoConstraints = false
+        floatingBackButton.tintColor = MarcoColors.primaryText
+        floatingBackButton.accessibilityLabel = "返回"
+        floatingBackButton.accessibilityIdentifier = "marco.library.hub_back"
+        floatingBackButton.addTarget(self, action: #selector(handleFloatingBackTapped), for: .touchUpInside)
+        floatingBackGlass.contentView.addSubview(floatingBackButton)
+
         segmentedBar.translatesAutoresizingMaskIntoConstraints = false
         segmentedBar.accessibilityIdentifier = "marco.library.hub_segmented_bar"
         segmentedBar.onSelectionChanged = { [weak self] idx in
@@ -1429,7 +1494,19 @@ public class FavoritesHistoryHubViewController: UIViewController,
             self.hideUndoToast()
             self.reloadHubData(animated: true)
         }
-        segmentedHeaderContainer.addSubview(segmentedBar)
+        segmentedHeaderContainer.contentView.addSubview(segmentedBar)
+
+        floatingActionGlass.translatesAutoresizingMaskIntoConstraints = false
+        floatingActionGlass.layer.shadowColor = UIColor.black.cgColor
+        floatingActionGlass.layer.shadowOpacity = 0.22
+        floatingActionGlass.layer.shadowRadius = 10
+        floatingActionGlass.layer.shadowOffset = CGSize(width: 0, height: 4)
+        segmentedHeaderContainer.contentView.addSubview(floatingActionGlass)
+
+        floatingActionButton.translatesAutoresizingMaskIntoConstraints = false
+        floatingActionButton.tintColor = MarcoColors.primaryText
+        floatingActionButton.addTarget(self, action: #selector(handleFloatingContextActionTapped), for: .touchUpInside)
+        floatingActionGlass.contentView.addSubview(floatingActionButton)
 
         let fullW = leftBrowserContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         let splitW = leftBrowserContainer.widthAnchor.constraint(equalToConstant: 380)
@@ -1438,7 +1515,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
         let guide = view.safeAreaLayoutGuide
         splitPaneActiveConstraints = [
-            splitDividerView.topAnchor.constraint(equalTo: guide.topAnchor),
+            splitDividerView.topAnchor.constraint(equalTo: view.topAnchor),
             splitDividerView.leadingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
             splitDividerView.widthAnchor.constraint(equalToConstant: 1.0 / max(UIScreen.main.scale, 1.0)),
             splitDividerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -1454,13 +1531,16 @@ public class FavoritesHistoryHubViewController: UIViewController,
             rightPlaceholderView.bottomAnchor.constraint(equalTo: rightDetailContainer.bottomAnchor),
         ]
 
-        let barLead = segmentedBar.leadingAnchor.constraint(greaterThanOrEqualTo: segmentedHeaderContainer.leadingAnchor, constant: 16)
+        let hostContent = segmentedHeaderContainer.contentView
+        let barLead = segmentedBar.leadingAnchor.constraint(greaterThanOrEqualTo: floatingBackGlass.trailingAnchor, constant: 10)
         barLead.priority = UILayoutPriority(999)
-        let barTrail = segmentedBar.trailingAnchor.constraint(lessThanOrEqualTo: segmentedHeaderContainer.trailingAnchor, constant: -16)
+        let barTrail = segmentedBar.trailingAnchor.constraint(lessThanOrEqualTo: floatingActionGlass.leadingAnchor, constant: -10)
         barTrail.priority = UILayoutPriority(999)
+        let preferredBarW = segmentedBar.widthAnchor.constraint(equalToConstant: 214)
+        preferredBarW.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            leftBrowserContainer.topAnchor.constraint(equalTo: guide.topAnchor),
+            leftBrowserContainer.topAnchor.constraint(equalTo: view.topAnchor),
             leftBrowserContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             leftBrowserContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             fullW,
@@ -1468,23 +1548,43 @@ public class FavoritesHistoryHubViewController: UIViewController,
             ambientBackdropView.topAnchor.constraint(equalTo: leftBrowserContainer.topAnchor),
             ambientBackdropView.leadingAnchor.constraint(equalTo: leftBrowserContainer.leadingAnchor),
             ambientBackdropView.trailingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
-            ambientBackdropView.heightAnchor.constraint(equalToConstant: 560),
+            ambientBackdropView.heightAnchor.constraint(equalToConstant: 620),
 
-            segmentedHeaderContainer.topAnchor.constraint(equalTo: leftBrowserContainer.topAnchor, constant: 8),
+            segmentedHeaderContainer.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
             segmentedHeaderContainer.leadingAnchor.constraint(equalTo: leftBrowserContainer.leadingAnchor),
             segmentedHeaderContainer.trailingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
             segmentedHeaderContainer.heightAnchor.constraint(equalToConstant: 44),
 
-            segmentedBar.topAnchor.constraint(equalTo: segmentedHeaderContainer.topAnchor, constant: 2),
+            floatingBackGlass.leadingAnchor.constraint(equalTo: hostContent.leadingAnchor, constant: 16),
+            floatingBackGlass.centerYAnchor.constraint(equalTo: hostContent.centerYAnchor),
+            floatingBackGlass.widthAnchor.constraint(equalToConstant: 38),
+            floatingBackGlass.heightAnchor.constraint(equalToConstant: 38),
+
+            floatingBackButton.topAnchor.constraint(equalTo: floatingBackGlass.contentView.topAnchor),
+            floatingBackButton.leadingAnchor.constraint(equalTo: floatingBackGlass.contentView.leadingAnchor),
+            floatingBackButton.trailingAnchor.constraint(equalTo: floatingBackGlass.contentView.trailingAnchor),
+            floatingBackButton.bottomAnchor.constraint(equalTo: floatingBackGlass.contentView.bottomAnchor),
+
+            segmentedBar.centerYAnchor.constraint(equalTo: hostContent.centerYAnchor),
             segmentedBar.heightAnchor.constraint(equalToConstant: MarcoGlassSegmentedBar.preferredHeight),
-            segmentedBar.centerXAnchor.constraint(equalTo: segmentedHeaderContainer.centerXAnchor),
+            segmentedBar.centerXAnchor.constraint(equalTo: hostContent.centerXAnchor),
+            segmentedBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 168),
+            segmentedBar.widthAnchor.constraint(lessThanOrEqualToConstant: 248),
+            preferredBarW,
             barLead,
             barTrail,
-            segmentedBar.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+
+            floatingActionGlass.trailingAnchor.constraint(equalTo: hostContent.trailingAnchor, constant: -16),
+            floatingActionGlass.centerYAnchor.constraint(equalTo: hostContent.centerYAnchor),
+            floatingActionGlass.widthAnchor.constraint(equalToConstant: 38),
+            floatingActionGlass.heightAnchor.constraint(equalToConstant: 38),
+
+            floatingActionButton.topAnchor.constraint(equalTo: floatingActionGlass.contentView.topAnchor),
+            floatingActionButton.leadingAnchor.constraint(equalTo: floatingActionGlass.contentView.leadingAnchor),
+            floatingActionButton.trailingAnchor.constraint(equalTo: floatingActionGlass.contentView.trailingAnchor),
+            floatingActionButton.bottomAnchor.constraint(equalTo: floatingActionGlass.contentView.bottomAnchor),
         ])
-        let barStretch = segmentedBar.widthAnchor.constraint(equalTo: segmentedHeaderContainer.widthAnchor, constant: -32)
-        barStretch.priority = .defaultHigh
-        barStretch.isActive = true
+        updateFloatingBackButtonVisibility()
     }
 
     private func updateSplitPaneGeometry(animated: Bool) {
@@ -1598,7 +1698,8 @@ public class FavoritesHistoryHubViewController: UIViewController,
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 8, trailing: 0)
+                let floatingTopClearance = max(self.view.safeAreaInsets.top, 0) + 56
+                sec.contentInsets = NSDirectionalEdgeInsets(top: floatingTopClearance, leading: 0, bottom: 8, trailing: 0)
                 return sec
             }
 
@@ -1721,6 +1822,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
+        collectionView.contentInsetAdjustmentBehavior = .never
         collectionView.delegate = self
         collectionView.prefetchDataSource = self
         collectionView.dragInteractionEnabled = true
@@ -1744,7 +1846,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         let cvBottom = collectionView.bottomAnchor.constraint(equalTo: leftBrowserContainer.bottomAnchor)
         cvBottom.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: segmentedHeaderContainer.bottomAnchor, constant: 2),
+            collectionView.topAnchor.constraint(equalTo: leftBrowserContainer.topAnchor),
             collectionView.leadingAnchor.constraint(equalTo: leftBrowserContainer.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
             cvBottom,
@@ -1989,8 +2091,8 @@ public class FavoritesHistoryHubViewController: UIViewController,
                 self.store.storage.setFavoritesStackSpreadPermille(permille)
             }
         }
-        cell.onSelectCardIndex = { [weak self] idx, srcView in
-            self?.presentLiftedStackCardSheet(at: idx, sourceView: srcView)
+        cell.onSelectCardIndex = { [weak self] idx, srcView, frontNeighbor in
+            self?.presentLiftedStackCardSheet(at: idx, sourceView: srcView, frontNeighborView: frontNeighbor)
         }
 
         let isPrivSpace = store.isPrivacySpaceUnlocked
@@ -2028,7 +2130,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         applyCurrentSnapshot(animated: animated && view.window != nil)
     }
 
-    private func presentLiftedStackCardSheet(at index: Int, sourceView: UIView) {
+    private func presentLiftedStackCardSheet(at index: Int, sourceView: UIView, frontNeighborView: UIView? = nil) {
         guard activeLiftedCardOverlay == nil, let hostView = navigationController?.view ?? view else { return }
         let cardSize = sourceView.bounds.size.width > 10 && sourceView.bounds.size.height > 10
             ? sourceView.bounds.size
@@ -2077,6 +2179,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
             let overlay = HubInPlaceLiftedCardOverlayView(
                 hostView: hostView,
                 sourceView: sourceView,
+                frontNeighborView: frontNeighborView,
                 cardView: card,
                 artworkLoadToken: loadToken,
                 workTitle: fav.title,
@@ -2120,6 +2223,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
             let overlay = HubInPlaceLiftedCardOverlayView(
                 hostView: hostView,
                 sourceView: sourceView,
+                frontNeighborView: frontNeighborView,
                 cardView: card,
                 artworkLoadToken: nil,
                 workTitle: hist.title,
@@ -2356,38 +2460,39 @@ public class FavoritesHistoryHubViewController: UIViewController,
     private func updateNavigationHeaderActions() {
         let isPriv = store.isPrivacySpaceUnlocked
         navigationItem.title = isPriv ? "隐私片库" : "收藏与历史"
+        navigationItem.rightBarButtonItems = nil
+        updateFloatingBackButtonVisibility()
 
         guard !isPriv, !store.isSimulatorDemoMode else {
-            navigationItem.rightBarButtonItems = nil
+            floatingActionGlass.isHidden = true
             return
         }
 
-        var barItems: [UIBarButtonItem] = []
         switch activeSegment {
         case .favorites:
-            let calItem = UIBarButtonItem(
-                title: "追剧日历",
-                style: .plain,
-                target: self,
-                action: #selector(openSeriesCalendar)
+            let calInk: UIColor = traitCollection.userInterfaceStyle == .light ? .label : .white
+            floatingActionButton.setImage(
+                MarcoSymbols.image("calendar", pointSize: 15.5, weight: .semibold, hierarchicalColor: calInk),
+                for: .normal
             )
-            calItem.accessibilityIdentifier = "marco.library.hub_calendar"
-            barItems.append(calItem)
+            floatingActionButton.accessibilityLabel = "追剧日历"
+            floatingActionButton.accessibilityIdentifier = "marco.library.hub_calendar"
+            floatingActionGlass.isHidden = false
+
         case .history:
             if !historyItems.isEmpty {
-                let clearItem = UIBarButtonItem(
-                    title: "清空记录",
-                    style: .plain,
-                    target: self,
-                    action: #selector(confirmClearAll)
+                let trashTint = UIColor(red: 1.0, green: 0.42, blue: 0.48, alpha: 1.0)
+                floatingActionButton.setImage(
+                    MarcoSymbols.image("trash", pointSize: 15.0, weight: .semibold, hierarchicalColor: trashTint),
+                    for: .normal
                 )
-                clearItem.tintColor = MarcoColors.destructive
-                clearItem.accessibilityIdentifier = "marco.library.hub_clear_history"
-                barItems.append(clearItem)
+                floatingActionButton.accessibilityLabel = "清空记录"
+                floatingActionButton.accessibilityIdentifier = "marco.library.hub_clear_history"
+                floatingActionGlass.isHidden = false
+            } else {
+                floatingActionGlass.isHidden = true
             }
         }
-
-        navigationItem.rightBarButtonItems = barItems.isEmpty ? nil : barItems
     }
 
     private func reloadHubData(animated: Bool) {

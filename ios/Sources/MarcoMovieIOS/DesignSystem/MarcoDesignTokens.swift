@@ -308,6 +308,7 @@ public enum MarcoSymbols {
         "captions.bubble.fill": "text.bubble.fill",
         "tv.and.mediabox": "tv.fill",
         "arrow.triangle.branch": "arrow.branch",
+        "chart.bar.xaxis": "chart.bar",
     ]
 
     /// Creates an SF Symbol image with iOS 15+ hierarchical/palette rendering, iOS 14 fallback,
@@ -1269,8 +1270,15 @@ public final class MarcoRollingNumberView: UIView {
 
 /// Liquid Glass capsule segmented control with physical spring sliding indicator.
 public final class MarcoGlassSegmentedBar: UIControl {
+    public enum TrackStyle: Equatable, Sendable {
+        case rounded
+        case floatingCapsule
+    }
+
     public static let preferredHeight: CGFloat = 38
 
+    private let trackStyle: TrackStyle
+    private let glassBackdropView: MarcoGlassSurfaceView?
     private let trackView = UIView()
     private let thumbView = UIView()
     private var segmentButtons: [UIButton] = []
@@ -1284,8 +1292,12 @@ public final class MarcoGlassSegmentedBar: UIControl {
         CGSize(width: UIView.noIntrinsicMetric, height: Self.preferredHeight)
     }
 
-    public init(titles: [String]) {
+    public init(titles: [String], trackStyle: TrackStyle = .rounded) {
         self.titles = titles
+        self.trackStyle = trackStyle
+        self.glassBackdropView = (trackStyle == .floatingCapsule)
+            ? MarcoGlassSurfaceView(style: .capsule, cornerRadius: Self.preferredHeight * 0.5, isInteractive: true)
+            : nil
         self.counts = Array(repeating: nil, count: titles.count)
         super.init(frame: .zero)
         setup()
@@ -1300,19 +1312,40 @@ public final class MarcoGlassSegmentedBar: UIControl {
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
+        if let glass = glassBackdropView {
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.isUserInteractionEnabled = false
+            glass.layer.shadowColor = UIColor.black.cgColor
+            glass.layer.shadowOpacity = 0.24
+            glass.layer.shadowRadius = 14
+            glass.layer.shadowOffset = CGSize(width: 0, height: 6)
+            addSubview(glass)
+            NSLayoutConstraint.activate([
+                glass.topAnchor.constraint(equalTo: topAnchor),
+                glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+                glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+                glass.bottomAnchor.constraint(equalTo: bottomAnchor),
+            ])
+        }
+
         trackView.translatesAutoresizingMaskIntoConstraints = false
-        trackView.backgroundColor = MarcoColors.subtleFill
-        trackView.applyContinuousCorners(12)
-        trackView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        if trackStyle == .floatingCapsule {
+            trackView.backgroundColor = .clear
+            trackView.applyContinuousCorners(Self.preferredHeight * 0.5)
+        } else {
+            trackView.backgroundColor = MarcoColors.subtleFill
+            trackView.applyContinuousCorners(12)
+            trackView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        }
         addSubview(trackView)
 
-        thumbView.backgroundColor = MarcoColors.cardSurface
-        thumbView.applyContinuousCorners(9.5, clipsToBounds: false)
+        let thumbRadius: CGFloat = (trackStyle == .floatingCapsule) ? ((Self.preferredHeight - 6) * 0.5) : 9.5
+        thumbView.applyContinuousCorners(thumbRadius, clipsToBounds: false)
         thumbView.layer.shadowColor = UIColor.black.cgColor
-        thumbView.layer.shadowOpacity = 0.10
-        thumbView.layer.shadowRadius = 5
+        thumbView.layer.shadowOpacity = trackStyle == .floatingCapsule ? 0.22 : 0.10
+        thumbView.layer.shadowRadius = trackStyle == .floatingCapsule ? 8 : 5
         thumbView.layer.shadowOffset = CGSize(width: 0, height: 2)
-        thumbView.applyHairlineBorder(color: MarcoColors.elevatedHairline)
+        applyThumbSurfaceColors()
         trackView.addSubview(thumbView)
 
         let fixedHeight = heightAnchor.constraint(equalToConstant: Self.preferredHeight)
@@ -1329,16 +1362,45 @@ public final class MarcoGlassSegmentedBar: UIControl {
         rebuildButtons()
     }
 
+    private func segmentTextColors() -> (active: UIColor, inactive: UIColor) {
+        if trackStyle == .floatingCapsule {
+            let isDark = traitCollection.userInterfaceStyle != .light
+            if isDark {
+                return (.white, UIColor.white.withAlphaComponent(0.66))
+            } else {
+                return (MarcoColors.primaryText, MarcoColors.secondaryText)
+            }
+        }
+        return (MarcoColors.primaryText, MarcoColors.secondaryText)
+    }
+
+    private func applyThumbSurfaceColors() {
+        if trackStyle == .floatingCapsule {
+            let isDark = traitCollection.userInterfaceStyle != .light
+            if isDark {
+                thumbView.backgroundColor = UIColor.white.withAlphaComponent(0.20)
+                thumbView.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.28))
+            } else {
+                thumbView.backgroundColor = UIColor.white.withAlphaComponent(0.88)
+                thumbView.applyHairlineBorder(color: UIColor.black.withAlphaComponent(0.08))
+            }
+        } else {
+            thumbView.backgroundColor = MarcoColors.cardSurface
+            thumbView.applyHairlineBorder(color: MarcoColors.elevatedHairline)
+        }
+    }
+
     private func rebuildButtons() {
         for btn in segmentButtons { btn.removeFromSuperview() }
         segmentButtons.removeAll()
+        let colors = segmentTextColors()
 
         for (idx, title) in titles.enumerated() {
             let btn = UIButton(type: .custom)
             btn.tag = idx
             btn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: idx == selectedIndex ? .semibold : .medium)
             btn.setTitle(composedTitle(at: idx, base: title), for: .normal)
-            btn.setTitleColor(idx == selectedIndex ? MarcoColors.primaryText : MarcoColors.secondaryText, for: .normal)
+            btn.setTitleColor(idx == selectedIndex ? colors.active : colors.inactive, for: .normal)
             btn.addTarget(self, action: #selector(handleSegmentTap(_:)), for: .touchUpInside)
             btn.accessibilityIdentifier = "marco.glass_segment.\(idx)"
             trackView.addSubview(btn)
@@ -1366,11 +1428,12 @@ public final class MarcoGlassSegmentedBar: UIControl {
         let clamped = min(max(0, index), titles.count - 1)
         let changed = clamped != selectedIndex
         selectedIndex = clamped
+        let colors = segmentTextColors()
         let applyVisuals = {
             self.layoutSegmentsAndThumb()
             for (i, btn) in self.segmentButtons.enumerated() {
                 let active = (i == clamped)
-                btn.setTitleColor(active ? MarcoColors.primaryText : MarcoColors.secondaryText, for: .normal)
+                btn.setTitleColor(active ? colors.active : colors.inactive, for: .normal)
                 btn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: active ? .semibold : .medium)
             }
         }
@@ -1392,6 +1455,12 @@ public final class MarcoGlassSegmentedBar: UIControl {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
+        if let glass = glassBackdropView, bounds.width > 4, bounds.height > 4 {
+            glass.layer.shadowPath = UIBezierPath(
+                roundedRect: bounds,
+                cornerRadius: bounds.height * 0.5
+            ).cgPath
+        }
         layoutSegmentsAndThumb()
     }
 
@@ -1402,19 +1471,27 @@ public final class MarcoGlassSegmentedBar: UIControl {
         let count = CGFloat(segmentButtons.count)
         let segW = (bounds.width - inset * 2) / count
         let segH = bounds.height - inset * 2
+        let thumbRadius: CGFloat = (trackStyle == .floatingCapsule) ? (segH * 0.5) : 9.5
         for (i, btn) in segmentButtons.enumerated() {
             btn.frame = CGRect(x: inset + CGFloat(i) * segW, y: inset, width: segW, height: segH)
         }
         let clamped = min(max(0, selectedIndex), segmentButtons.count - 1)
         thumbView.frame = CGRect(x: inset + CGFloat(clamped) * segW, y: inset, width: segW, height: segH)
-        thumbView.layer.shadowPath = UIBezierPath(roundedRect: thumbView.bounds, cornerRadius: 9.5).cgPath
+        thumbView.applyContinuousCorners(thumbRadius, clipsToBounds: false)
+        thumbView.layer.shadowPath = UIBezierPath(roundedRect: thumbView.bounds, cornerRadius: thumbRadius).cgPath
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            trackView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            thumbView.applyHairlineBorder(color: MarcoColors.elevatedHairline)
+            if trackStyle == .rounded {
+                trackView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+            }
+            applyThumbSurfaceColors()
+            let colors = segmentTextColors()
+            for (i, btn) in segmentButtons.enumerated() {
+                btn.setTitleColor(i == selectedIndex ? colors.active : colors.inactive, for: .normal)
+            }
         }
     }
 }

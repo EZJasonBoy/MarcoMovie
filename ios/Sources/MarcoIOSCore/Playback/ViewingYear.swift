@@ -128,6 +128,27 @@ public struct ViewingJournal: Codable, Sendable {
         Set(records.values.flatMap { $0.days.keys.map { $0 / 10_000 } }).filter { (2000...2200).contains($0) }.sorted(by: >)
     }
 
+    public func dailyDuration(forDayID dayID: Int) -> Int {
+        var sum = 0
+        for record in records.values {
+            if let ms = record.days[dayID], (1...90_000_000).contains(ms) {
+                sum += ms
+            }
+        }
+        return sum
+    }
+
+    public func dailyDurations(from startDayID: Int, through endDayID: Int) -> [Int: Int] {
+        guard startDayID <= endDayID else { return [:] }
+        var map: [Int: Int] = [:]
+        for record in records.values {
+            for (dayID, ms) in record.days where dayID >= startDayID && dayID <= endDayID && (1...90_000_000).contains(ms) {
+                map[dayID, default: 0] += ms
+            }
+        }
+        return map
+    }
+
     public func report(year: Int) -> ViewingYear {
         var monthly = [Int](repeating: 0, count: 12)
         var days = Set<Int>()
