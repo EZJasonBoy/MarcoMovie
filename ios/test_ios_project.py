@@ -782,7 +782,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         swift_files = sorted(
             sf
             for sf in IOS_DIR.rglob("*.swift")
-            if not any(part in {".build", ".swiftpm", "DerivedData", "RunnerProject", "Stage"} for part in sf.parts)
+            if not any(part in {".build", ".swiftpm", "DerivedData", "RunnerProject", "Stage"} for part in sf.relative_to(IOS_DIR).parts)
         )
         self.assertGreaterEqual(len(swift_files), 40)
 
@@ -1452,11 +1452,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         settings_split_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn(
-            "marco.privacy.import_outer_settings_button",
-            settings_split_src,
-            "SettingsSplitViewController must mount marco.privacy.import_outer_settings_button",
-        )
+        self.assertIn("marco.settings.privacy_context", settings_split_src)
+        self.assertNotIn("marco.privacy.import_outer_settings_button", settings_split_src)
+        detail = (IOS_DIR / "Sources/MarcoMovieIOS/Features/Settings/SettingsDetailViewControllers.swift").read_text(encoding="utf-8")
+        self.assertEqual(detail.count("marco.privacy.import_outer_settings_button"), 1)
 
     def test_v14_pad_duo_uhd_episode_netdisk_guardrails(self) -> None:
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
@@ -2317,8 +2316,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         settings_detail_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("marco.settings.home.show_mounted_libraries", settings_detail_src)
-        self.assertIn("首页显示「我的资源库」", settings_detail_src)
+        self.assertNotIn("marco.settings.home.show_mounted_libraries", settings_detail_src)
+        self.assertIn("HomeSectionsOrderViewController(store: store)", settings_detail_src)
 
         home_order_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "HomeSectionsOrderViewController.swift"
@@ -5101,7 +5100,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         for token in (
             "public final class HeroRatingsSettingsViewController:",
-            "marco.settings.home.hero_ratings",
+            "public final class TmdbRouteSettingsViewController:",
             "marco.settings.hero.toggle.douban",
             "marco.settings.hero.toggle.tmdb",
             "marco.settings.hero.toggle.rt",
@@ -5118,7 +5117,9 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         settings_split_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
         ).read_text(encoding="utf-8")
-        for token in ("case openHeroRatings", "HeroRatingsSettingsViewController(store: store)"):
+        self.assertNotIn("marco.settings.home.hero_ratings", settings_detail_src)
+        self.assertEqual(settings_detail_src.count("private func runTmdbConnectivityTest("), 1)
+        for token in ("overview(.ratings,", "HeroRatingsSettingsViewController(store: store)"):
             self.assertIn(token, settings_split_src, f"SettingsSplitViewController.swift missing {token}")
 
         # 5. Keyless TMDB web detail fallback, official MDBList API, stale-mirror update probe, QR card guard
@@ -5561,7 +5562,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         lib_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
         ).read_text(encoding="utf-8")
-        for token in ("marco.mine.greeting_label", "内置朋克小怪物头像", "profileGreetingForTesting"):
+        for token in ("marco.mine.greeting_label", "marco.mine.companion", "marco.mine.companion.picker", "chooseMascot(", "profileGreetingForTesting"):
             self.assertIn(token, lib_src, f"LibraryViewController.swift missing {token}")
         self.assertIn("cardHeight + 16.0", math_src, "upwardCardFanLayouts must use refined compact vertical spacing with wider arc")
 
@@ -6415,7 +6416,9 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
         ).read_text(encoding="utf-8")
         for token in (
-            "case .netdisk: return ConfigCenterViewController(store: store)",
+            "case .sources, .live, .netdisk:",
+            "ConfigCenterViewController(store: store, initialTab: category.walletTab ?? .subscriptions)",
+            "wallet.isSettingsDestination = true",
             "case ratings = 10",
             "case .ratings: return HeroRatingsSettingsViewController(store: store)",
             "marco.settings.dashboard.sources",
@@ -6941,22 +6944,19 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, cfg_src, f"ConfigCenterViewController.swift missing {token}")
 
-        # 5. Visual Card & Graphic Illustration Dashboards across Settings pages
-        dash_path = (
-            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsVisualDashboardViews.swift"
-        )
-        self.assertTrue(dash_path.is_file(), "SettingsVisualDashboardViews.swift must exist")
-        dash_src = dash_path.read_text(encoding="utf-8")
-        for cls in (
-            "MediaLibraryVisualDashboardView",
-            "PlaybackVisualDashboardView",
-            "DanmuVisualDashboardView",
-            "AppearanceVisualDashboardView",
-            "HeroRatingsVisualDashboardView",
-            "CloudSyncVisualDashboardView",
-            "PrivacySpaceVisualDashboardView",
-        ):
-            self.assertIn(f"final class {cls}", dash_src, f"SettingsVisualDashboardViews.swift missing {cls}")
+        # 5. Each subpage should have a single set of native controls.
+        settings_dir = IOS_DIR / "Sources/MarcoMovieIOS/Features/Settings"
+        detail = (settings_dir / "SettingsDetailViewControllers.swift").read_text(encoding="utf-8")
+        self.assertNotIn(".visual_dashboard", detail)
+        self.assertNotIn("VisualDashboardView()", detail)
+        self.assertNotIn("IOSDrivePrioritySheetViewController.presentSheet", detail.split("public final class PlaybackSettingsViewController")[1].split("private final class PlayerClearLogoTuningViewController")[0])
+        self.assertIn("sections = [.behavior, .overlay, .cache]", detail)
+        self.assertIn("sections = [.output]", detail)
+        self.assertIn("sections = [.gestures, .toolbar]", detail)
+        self.assertIn("case (.gestures, _):", detail)
+        self.assertEqual(detail.count("private func promptTmdbApiKey("), 1)
+        self.assertEqual(detail.count("marco.settings.playback.subtitle_appearance"), 1)
+        self.assertIn("if !isSettingsDestination && store.isPrivacySpaceUnlocked", (settings_dir / "ConfigCenterViewController.swift").read_text(encoding="utf-8"))
 
         sim_src = (
             IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
@@ -8403,11 +8403,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         for token in (
             "private let liquidBackdropView = MarcoLiquidGlassBackdropView()",
-            "private final class SettingsLiquidQuickTileControl: UIControl",
+            "private final class SettingsLiquidQuickTileControl: UIButton",
             "marco.settings.quick.playback",
             "marco.settings.quick.av",
             "marco.settings.quick.controls",
-            "marco.settings.quick.ai_subtitle",
+            "marco.settings.quick.subtitles",
+            "config = .glass()",
+            "case .controls: return PlaybackSettingsViewController(store: store, page: .controls)",
+            "case .audioVideo: return PlaybackSettingsViewController(store: store, page: .audioVideo)",
+            "case .danmu: return DanmuSettingsViewController(store: store)",
             "prefersCenteredCompactTitle: true",
         ):
             self.assertIn(token, settings_src, f"SettingsSplitViewController.swift missing {token}")

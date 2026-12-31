@@ -606,6 +606,11 @@ public final class MarcoSharedPlaybackSession {
         )
     }
 
+    /// Buffering is an output state, not a request to pause.
+    var playbackRequested: Bool {
+        activeEngineMode == .avplayer ? avEngine.playbackRequested : mpvMetalView.wantsPlayback
+    }
+
     public func play() {
         isPlaying = true
         if activeEngineMode == .avplayer {

@@ -314,7 +314,7 @@ private enum MineAvatarArtworkRenderer {
     }
 }
 
-// MARK: - Preset Avatar Visual Picker Sheet (4x2 Punk Little Monsters Gallery)
+// MARK: - Companion selection
 
 private final class PresetAvatarPickerCell: UICollectionViewCell {
     static let reuseIdentifier = "PresetAvatarPickerCell"
@@ -383,7 +383,11 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(presetId: String, selected: Bool) {
+    func configure(presetId: String, selected: Bool, active: Bool, locked: Bool) {
+        isAccessibilityElement = true
+        accessibilityTraits = selected ? [.button, .selected] : [.button]
+        accessibilityLabel = MineAvatarArtworkRenderer.displayName(for: presetId)
+        accessibilityValue = locked ? "未解锁，可预览" : (active ? "当前伙伴" : "可选择")
         accessibilityIdentifier = "marco.mine.avatar_preset.\(presetId)"
         avatarImageView.image = MineAvatarArtworkRenderer.presetImage(for: presetId, pointSize: 60)
         nameLabel.text = MineAvatarArtworkRenderer.displayName(for: presetId)
@@ -391,7 +395,10 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
             ? MarcoColors.accentTint.cgColor
             : MarcoColors.hairlineBorder.resolvedColor(with: traitCollection).cgColor
         ringView.layer.borderWidth = selected ? 2.5 : 1.0
-        checkBadge.isHidden = !selected
+        checkBadge.isHidden = !active && !locked
+        checkBadge.image = UIImage(systemName: locked ? "lock.circle.fill" : "checkmark.circle.fill")
+        checkBadge.tintColor = locked ? .secondaryLabel : MarcoColors.accentTint
+        avatarImageView.alpha = locked ? 0.58 : 1
         nameLabel.textColor = selected ? MarcoColors.accentTint : MarcoColors.primaryText
         nameLabel.font = UIFont.systemFont(ofSize: 11.5, weight: selected ? .bold : .medium)
     }
@@ -399,92 +406,147 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
 
 private final class PresetAvatarPickerViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
     private let presets = UserProfile.presetAvatarIds
-    private let selectedPresetId: String
-    private let hasCustomPhoto: Bool
-    private let onSelect: (String) -> Void
+    private let progress: MascotProgress
+    private let privateSpace: Bool
+    private let onSelect: (String) -> Bool
+    private var previewID: String
+    private let model = MarcoMascotView(frame: .zero)
+    private let name = UILabel()
+    private let detail = UILabel()
+    private let totals = UILabel()
+    private let choose = MarcoPrimaryButton(title: "选为伙伴")
     private var collectionView: UICollectionView!
 
-    init(selectedPresetId: String, hasCustomPhoto: Bool, onSelect: @escaping (String) -> Void) {
-        self.selectedPresetId = UserProfile.resolvedPunkPresetAvatarId(for: selectedPresetId)
-        self.hasCustomPhoto = hasCustomPhoto
+    init(initial: String, progress: MascotProgress, privateSpace: Bool, onSelect: @escaping (String) -> Bool) {
+        previewID = progress.selected ?? UserProfile.resolvedPunkPresetAvatarId(for: initial)
+        self.progress = progress
+        self.privateSpace = privateSpace
         self.onSelect = onSelect
         super.init(nibName: nil, bundle: nil)
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.title = "内置朋克小怪物头像"
+        navigationItem.title = "观影伙伴"
         navigationItem.largeTitleDisplayMode = .never
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
         view.backgroundColor = MarcoColors.canvasBackground
-
-        navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: "取消",
-            style: .plain,
-            target: self,
-            action: #selector(closeTapped)
-        )
-
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(scroll)
         let layout = UICollectionViewCompositionalLayout { _, _ in
-            let item = NSCollectionLayoutItem(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(0.25), heightDimension: .absolute(98))
-            )
-            let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(98)),
-                subitem: item,
-                count: 4
-            )
-            group.interItemSpacing = .fixed(8)
-            let sec = NSCollectionLayoutSection(group: group)
-            sec.interGroupSpacing = 16
-            sec.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 14, bottom: 20, trailing: 14)
-            return sec
+            let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .absolute(100))
+            let item = NSCollectionLayoutItem(layoutSize: size)
+            return NSCollectionLayoutSection(group: .horizontal(layoutSize: size, subitem: item, count: 4))
         }
-
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
-        collectionView.translatesAutoresizingMaskIntoConstraints = false
         collectionView.backgroundColor = .clear
-        collectionView.dataSource = self
+        collectionView.isScrollEnabled = false
         collectionView.delegate = self
+        collectionView.dataSource = self
         collectionView.register(PresetAvatarPickerCell.self, forCellWithReuseIdentifier: PresetAvatarPickerCell.reuseIdentifier)
-        view.addSubview(collectionView)
-
+        name.font = .preferredFont(forTextStyle: .title2)
+        name.accessibilityTraits = .header
+        detail.font = .preferredFont(forTextStyle: .subheadline)
+        totals.font = .preferredFont(forTextStyle: .footnote)
+        totals.textColor = .secondaryLabel
+        for label in [name, detail, totals] {
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+            label.textAlignment = .center
+        }
+        model.accessibilityIdentifier = "marco.mine.companion.preview"
+        choose.accessibilityIdentifier = "marco.mine.companion.choose"
+        choose.addTarget(self, action: #selector(confirmChoice), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [model, name, detail, collectionView, totals, choose])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 10
+        stack.setCustomSpacing(16, after: totals)
+        scroll.addSubview(stack)
+        let frame = scroll.frameLayoutGuide
+        let content = scroll.contentLayoutGuide
+        let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: view.topAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: safe.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
+            stack.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -24),
+            model.widthAnchor.constraint(equalToConstant: 210),
+            model.heightAnchor.constraint(equalToConstant: 180),
+            collectionView.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            collectionView.heightAnchor.constraint(equalToConstant: 200),
+            detail.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
+            totals.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
+            choose.heightAnchor.constraint(greaterThanOrEqualToConstant: 46)
         ])
+        refreshPreview()
     }
 
-    @objc private func closeTapped() {
+    private func refreshPreview() {
+        let selected = previewID == progress.selected
+        let unlocked = progress.canChoose(previewID)
+        name.text = UserProfile.presetAvatarDisplayName(for: previewID)
+        model.configure(index: (presets.firstIndex(of: previewID) ?? 0) + 1)
+        let minutes = progress.milliseconds / 60_000
+        totals.text = privateSpace ? "仅普通空间的观看可解锁新伙伴" :
+            "已观看 \(minutes / 60) 小时 \(minutes % 60) 分钟 · \(progress.episodes) 集\n每集实看满 1 分钟计入，同一集只计一次"
+        if progress.starter == nil {
+            detail.text = privateSpace ? "在这里可单独选择伙伴，观看记录与普通空间隔离。" :
+                "首次任选一位，确认后其余伙伴随观看时长和集数解锁。"
+        } else if privateSpace {
+            detail.text = selected ? "正在陪你观影" : (unlocked ? "已解锁" : "在普通空间观影后解锁")
+        } else if !unlocked, let goal = progress.goal(for: previewID) {
+            detail.text = "累计观看 \(goal.hours) 小时且看过 \(goal.episodes) 集后解锁"
+        } else {
+            detail.text = selected ? "正在陪你观影" : "已解锁，可随时换回"
+        }
+        choose.setContent(title: selected ? "当前伙伴" : (unlocked ? "选为伙伴" : "尚未解锁"),
+                          symbolName: selected ? "checkmark" : (unlocked ? "heart" : "lock.fill"))
+        choose.isEnabled = !selected && unlocked
+        collectionView.reloadData()
+    }
+
+    @objc private func closeTapped() { dismiss(animated: true) }
+
+    @objc private func confirmChoice() {
+        guard progress.canChoose(previewID), previewID != progress.selected else { return }
+        if progress.starter != nil { commitChoice(); return }
+        let alert = UIAlertController(title: "选择\(name.text ?? "")作为伙伴？",
+            message: privateSpace ? "首次只能选一位。隐私空间的观看不计入解锁进度。" : "首次只能选一位。其他伙伴解锁后，你可以随时切换。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "再看看", style: .cancel))
+        alert.addAction(UIAlertAction(title: "确认选择", style: .default) { [weak self] _ in self?.commitChoice() })
+        present(alert, animated: true)
+    }
+
+    private func commitChoice() {
+        if onSelect(previewID) { MarcoHaptics.success() }
         dismiss(animated: true)
     }
 
-    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
-        presets.count
-    }
+    func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { presets.count }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
-        let cell = collectionView.dequeueReusableCell(
-            withReuseIdentifier: PresetAvatarPickerCell.reuseIdentifier,
-            for: indexPath
-        ) as! PresetAvatarPickerCell
+        let cell = collectionView.dequeueReusableCell(withReuseIdentifier: PresetAvatarPickerCell.reuseIdentifier, for: indexPath) as! PresetAvatarPickerCell
         let id = presets[indexPath.item]
-        cell.configure(presetId: id, selected: !hasCustomPhoto && id == selectedPresetId)
+        cell.configure(presetId: id, selected: previewID == id, active: progress.selected == id, locked: !progress.canChoose(id))
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         MarcoHaptics.selection()
-        let chosen = presets[indexPath.item]
-        dismiss(animated: true) { [onSelect] in
-            onSelect(chosen)
-        }
+        previewID = presets[indexPath.item]
+        refreshPreview()
+        model.react()
     }
 }
 
@@ -1204,6 +1266,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
     private let leftBrowserContainer = UIView()
     private let ambientBackdropView = HubAmbientGlowBackdropView()
+    private var hubHeaderTop: NSLayoutConstraint!
     private let segmentedHeaderContainer = MarcoGlassContainerView(spacing: 10)
     private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 22, isInteractive: true)
     private let floatingBackButton = UIButton(type: .system)
@@ -1378,11 +1441,13 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        positionHubHeader()
         collectionView?.collectionViewLayout.invalidateLayout()
     }
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        positionHubHeader()
         updateSplitPaneGeometry(animated: false)
     }
 
@@ -1445,6 +1510,22 @@ public class FavoritesHistoryHubViewController: UIViewController,
     }
 
     // MARK: - Layout & Split Pane Setup
+
+    // The root tab reserves a second row for its editorial bar. The pushed hub
+    // has no such bar, including when UIKit still reports that inherited inset.
+    private func positionHubHeader() {
+        guard let hubHeaderTop else { return }
+        let top: CGFloat
+        if let window = view.window {
+            let local = view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window)
+            top = max(0, local.minY)
+        } else {
+            top = max(0, view.safeAreaInsets.top - (navigationController?.additionalSafeAreaInsets.top ?? 0))
+        }
+        if abs(hubHeaderTop.constant - (top + 4)) > 0.5 {
+            hubHeaderTop.constant = top + 4
+        }
+    }
 
     private func setupSplitContainersAndHeader() {
         leftBrowserContainer.translatesAutoresizingMaskIntoConstraints = false
@@ -1528,6 +1609,8 @@ public class FavoritesHistoryHubViewController: UIViewController,
             rightPlaceholderView.bottomAnchor.constraint(equalTo: rightDetailContainer.bottomAnchor),
         ]
 
+        hubHeaderTop = segmentedHeaderContainer.topAnchor.constraint(equalTo: view.topAnchor)
+        positionHubHeader()
         let hostContent = segmentedHeaderContainer.contentView
         let barLead = segmentedBar.leadingAnchor.constraint(greaterThanOrEqualTo: floatingBackGlass.trailingAnchor, constant: 10)
         barLead.priority = UILayoutPriority(999)
@@ -1547,9 +1630,9 @@ public class FavoritesHistoryHubViewController: UIViewController,
             ambientBackdropView.trailingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
             ambientBackdropView.heightAnchor.constraint(equalToConstant: 620),
 
-            segmentedHeaderContainer.topAnchor.constraint(equalTo: guide.topAnchor, constant: 4),
-            segmentedHeaderContainer.leadingAnchor.constraint(equalTo: leftBrowserContainer.leadingAnchor),
-            segmentedHeaderContainer.trailingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
+            hubHeaderTop,
+            segmentedHeaderContainer.leadingAnchor.constraint(equalTo: leftBrowserContainer.safeAreaLayoutGuide.leadingAnchor),
+            segmentedHeaderContainer.trailingAnchor.constraint(equalTo: leftBrowserContainer.safeAreaLayoutGuide.trailingAnchor),
             segmentedHeaderContainer.heightAnchor.constraint(equalToConstant: 44),
 
             floatingBackGlass.leadingAnchor.constraint(equalTo: hostContent.leadingAnchor, constant: 16),
@@ -1565,7 +1648,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
             segmentedBar.centerYAnchor.constraint(equalTo: hostContent.centerYAnchor),
             segmentedBar.heightAnchor.constraint(equalToConstant: MarcoGlassSegmentedBar.preferredHeight),
             segmentedBar.centerXAnchor.constraint(equalTo: hostContent.centerXAnchor),
-            segmentedBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 168),
+            segmentedBar.widthAnchor.constraint(greaterThanOrEqualToConstant: 128),
             segmentedBar.widthAnchor.constraint(lessThanOrEqualToConstant: 248),
             preferredBarW,
             barLead,
@@ -1695,8 +1778,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
                     subitems: [item]
                 )
                 let sec = NSCollectionLayoutSection(group: group)
-                let floatingTopClearance = max(self.view.safeAreaInsets.top, 0) + 56
-                sec.contentInsets = NSDirectionalEdgeInsets(top: floatingTopClearance, leading: 0, bottom: 8, trailing: 0)
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0)
                 return sec
             }
 
@@ -1825,6 +1907,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         collectionView.dragInteractionEnabled = true
         collectionView.dragDelegate = self
         collectionView.dropDelegate = self
+        collectionView.clipsToBounds = true
         collectionView.accessibilityIdentifier = "marco.library.hub_collection"
         collectionView.register(HubCoverFlowStageCell.self, forCellWithReuseIdentifier: HubCoverFlowStageCell.reuseIdentifier)
         collectionView.register(HubFavoritePostcardCell.self, forCellWithReuseIdentifier: HubFavoritePostcardCell.reuseIdentifier)
@@ -1843,7 +1926,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         let cvBottom = collectionView.bottomAnchor.constraint(equalTo: leftBrowserContainer.bottomAnchor)
         cvBottom.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            collectionView.topAnchor.constraint(equalTo: leftBrowserContainer.topAnchor),
+            collectionView.topAnchor.constraint(equalTo: segmentedHeaderContainer.bottomAnchor, constant: 4),
             collectionView.leadingAnchor.constraint(equalTo: leftBrowserContainer.leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: leftBrowserContainer.trailingAnchor),
             cvBottom,
@@ -3360,8 +3443,8 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
 
 // MARK: - Personal Center ("我的") InsetGrouped Table Cells
 
-private final class MineProfileCardCell: UITableViewCell {
-    static let reuseIdentifier = "MineProfileCardCell"
+private final class MineCompanionCell: UITableViewCell {
+    static let reuseIdentifier = "MineCompanionCell"
 
     enum StatTarget: Int {
         case favorites = 0
@@ -3369,20 +3452,16 @@ private final class MineProfileCardCell: UITableViewCell {
         case mediaLibraries = 2
     }
 
-    private let ambientGlowLayer = CAGradientLayer()
-    private let avatarButton = UIButton(type: .custom)
-    private let avatarImageView = UIImageView()
-    private let cameraBadge = UIView()
-    private let cameraIcon = UIImageView()
-
-    private let textStack = UIStackView()
-    private let greetingRow = UIStackView()
+    private let companion = MarcoMascotView(frame: .zero)
+    private let picker = MarcoSecondaryGlassButton(title: "选伙伴", symbolName: "pawprint.fill")
+    private let edit = UIButton(type: .system)
     private let greetingIconView = UIImageView()
     private let greetingLabel = UILabel()
     private let nicknameLabel = UILabel()
     private let bioLabel = UILabel()
-    private let editPillView = UIView()
-    private let editPillLabel = UILabel()
+    private var photoView = UIImageView()
+
+    var onEdit: (() -> Void)?
 
     private let statsRowStack = UIStackView()
     private let favoritesRollingView = MarcoRollingNumberView(
@@ -3419,8 +3498,10 @@ private final class MineProfileCardCell: UITableViewCell {
     ) -> UIControl {
         let capsule = UIControl()
         capsule.translatesAutoresizingMaskIntoConstraints = false
-        capsule.backgroundColor = MarcoColors.subtleFill
-        capsule.applyContinuousCorners(12)
+        capsule.backgroundColor = .clear
+        capsule.isAccessibilityElement = true
+        capsule.accessibilityTraits = .button
+        capsule.accessibilityLabel = caption
         capsule.tag = target.rawValue
         capsule.accessibilityIdentifier = accessibilityId
         capsule.addTarget(self, action: #selector(handleStatTouchDown(_:)), for: [.touchDown, .touchDragEnter])
@@ -3474,132 +3555,56 @@ private final class MineProfileCardCell: UITableViewCell {
         return capsule
     }
 
-    private func refreshDynamicColors() {
-        cameraBadge.layer.borderColor = MarcoColors.cardSurface.resolvedColor(with: traitCollection).cgColor
-        avatarImageView.applyHairlineBorder(color: MarcoColors.hairlineBorder.resolvedColor(with: traitCollection))
-        let accent = MarcoColors.accentTint.resolvedColor(with: traitCollection)
-        ambientGlowLayer.colors = [
-            accent.withAlphaComponent(traitCollection.userInterfaceStyle == .dark ? 0.16 : 0.10).cgColor,
-            accent.withAlphaComponent(0.0).cgColor,
-        ]
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        ambientGlowLayer.frame = CGRect(
-            x: max(0, contentView.bounds.width * 0.35),
-            y: 0,
-            width: contentView.bounds.width * 0.65,
-            height: min(contentView.bounds.height, 128)
-        )
-        CATransaction.commit()
-    }
-
     private func setup() {
-        backgroundColor = MarcoColors.cardSurface
-        selectionStyle = .default
-        clipsToBounds = true
-        accessibilityIdentifier = "marco.mine.profile_card"
+        backgroundConfiguration = .clear()
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+        selectionStyle = .none
+        accessibilityIdentifier = "marco.mine.companion_header"
+        companion.translatesAutoresizingMaskIntoConstraints = false
+        companion.accessibilityIdentifier = "marco.mine.companion"
+        contentView.addSubview(companion)
 
-        ambientGlowLayer.startPoint = CGPoint(x: 1.0, y: 0.0)
-        ambientGlowLayer.endPoint = CGPoint(x: 0.1, y: 1.0)
-        contentView.layer.insertSublayer(ambientGlowLayer, at: 0)
-
-        avatarButton.translatesAutoresizingMaskIntoConstraints = false
-        avatarButton.accessibilityIdentifier = "marco.mine.avatar_button"
-        avatarButton.accessibilityLabel = "更换头像"
-        avatarButton.backgroundColor = .clear
-        avatarButton.addTarget(self, action: #selector(handleAvatarTap), for: .touchUpInside)
-        contentView.addSubview(avatarButton)
-
-        avatarImageView.translatesAutoresizingMaskIntoConstraints = false
-        avatarImageView.contentMode = .scaleAspectFill
-        avatarImageView.layer.cornerRadius = 34
-        avatarImageView.layer.cornerCurve = .continuous
-        avatarImageView.clipsToBounds = true
-        avatarImageView.isUserInteractionEnabled = false
-        avatarImageView.applyHairlineBorder()
-        avatarButton.addSubview(avatarImageView)
-
-        cameraBadge.translatesAutoresizingMaskIntoConstraints = false
-        cameraBadge.backgroundColor = MarcoColors.accentTint
-        cameraBadge.layer.cornerRadius = 11
-        cameraBadge.layer.cornerCurve = .continuous
-        cameraBadge.layer.borderWidth = 1.8
-        cameraBadge.layer.borderColor = MarcoColors.cardSurface.resolvedColor(with: traitCollection).cgColor
-        cameraBadge.isUserInteractionEnabled = false
-        avatarButton.addSubview(cameraBadge)
-
-        cameraIcon.translatesAutoresizingMaskIntoConstraints = false
-        cameraIcon.image = MarcoSymbols.image("camera.fill", pointSize: 10, weight: .bold, hierarchicalColor: .white)
-        cameraIcon.contentMode = .scaleAspectFit
-        cameraBadge.addSubview(cameraIcon)
-
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-        textStack.axis = .vertical
-        textStack.spacing = 3
-        textStack.alignment = .fill
-        contentView.addSubview(textStack)
-
-        greetingRow.axis = .horizontal
-        greetingRow.spacing = 4.5
-        greetingRow.alignment = .center
-
-        greetingIconView.translatesAutoresizingMaskIntoConstraints = false
+        greetingLabel.accessibilityIdentifier = "marco.mine.greeting_label"
+        greetingLabel.textColor = MarcoColors.accentTint
+        greetingLabel.font = .preferredFont(forTextStyle: .subheadline)
         greetingIconView.contentMode = .scaleAspectFit
         greetingIconView.setContentHuggingPriority(.required, for: .horizontal)
-        greetingIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        greetingLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
-            for: .systemFont(ofSize: 12.5, weight: .semibold),
-            maximumPointSize: 15
-        )
-        greetingLabel.adjustsFontForContentSizeCategory = true
-        greetingLabel.textColor = MarcoColors.accentTint
-        greetingLabel.numberOfLines = 1
-        greetingLabel.lineBreakMode = .byTruncatingTail
-        greetingLabel.accessibilityIdentifier = "marco.mine.greeting_label"
-
-        greetingRow.addArrangedSubview(greetingIconView)
-        greetingRow.addArrangedSubview(greetingLabel)
-
-        nicknameLabel.font = UIFontMetrics(forTextStyle: .title3).scaledFont(
-            for: .systemFont(ofSize: 20.5, weight: .bold),
-            maximumPointSize: 26
-        )
-        nicknameLabel.adjustsFontForContentSizeCategory = true
-        nicknameLabel.textColor = MarcoColors.primaryText
-        nicknameLabel.numberOfLines = 1
-        nicknameLabel.lineBreakMode = .byTruncatingTail
+        let greetingRow = UIStackView(arrangedSubviews: [greetingIconView, greetingLabel])
+        greetingRow.spacing = 5
+        greetingRow.alignment = .center
+        nicknameLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: 23, weight: .bold))
+        nicknameLabel.textColor = .label
+        nicknameLabel.numberOfLines = 2
         nicknameLabel.accessibilityIdentifier = "marco.mine.nickname_label"
-
-        bioLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .systemFont(ofSize: 12.5, weight: .regular),
-            maximumPointSize: 15.5
-        )
-        bioLabel.adjustsFontForContentSizeCategory = true
-        bioLabel.textColor = MarcoColors.secondaryText
+        bioLabel.font = .preferredFont(forTextStyle: .footnote)
         bioLabel.numberOfLines = 2
-        bioLabel.lineBreakMode = .byTruncatingTail
-
-        textStack.addArrangedSubview(greetingRow)
-        textStack.addArrangedSubview(nicknameLabel)
-        textStack.addArrangedSubview(bioLabel)
-
-        editPillView.translatesAutoresizingMaskIntoConstraints = false
-        editPillView.backgroundColor = MarcoColors.subtleFill
-        editPillView.applyContinuousCorners(12)
-        editPillView.isUserInteractionEnabled = false
-        contentView.addSubview(editPillView)
-
-        editPillLabel.translatesAutoresizingMaskIntoConstraints = false
-        editPillLabel.text = "编辑"
-        editPillLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
-        editPillLabel.textColor = MarcoColors.secondaryText
-        editPillView.addSubview(editPillLabel)
-
+        bioLabel.textColor = .secondaryLabel
+        for label in [greetingLabel, nicknameLabel, bioLabel] {
+            label.adjustsFontForContentSizeCategory = true
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        picker.accessibilityIdentifier = "marco.mine.companion.picker"
+        picker.addTarget(self, action: #selector(handleAvatarTap), for: .touchUpInside)
+        edit.accessibilityLabel = "编辑资料与照片"
+        edit.setImage(UIImage(systemName: "pencil"), for: .normal)
+        edit.tintColor = .secondaryLabel
+        edit.addTarget(self, action: #selector(editProfile), for: .touchUpInside)
+        photoView.translatesAutoresizingMaskIntoConstraints = false
+        photoView.contentMode = .scaleAspectFill
+        photoView.clipsToBounds = true
+        photoView.layer.cornerRadius = 15
+        edit.addSubview(photoView)
+        let actions = UIStackView(arrangedSubviews: [picker, edit])
+        actions.alignment = .center
+        actions.spacing = 4
+        let textStack = UIStackView(arrangedSubviews: [greetingRow, nicknameLabel, bioLabel, actions])
+        textStack.axis = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 4
+        textStack.setCustomSpacing(10, after: bioLabel)
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(textStack)
         let favCapsule = makeStatCapsule(
             rollingView: favoritesRollingView,
             caption: "收藏片单",
@@ -3628,76 +3633,51 @@ private final class MineProfileCardCell: UITableViewCell {
         statsRowStack.addArrangedSubview(mediaCapsule)
         contentView.addSubview(statsRowStack)
 
-        let textCenterY = textStack.centerYAnchor.constraint(equalTo: avatarButton.centerYAnchor)
-        textCenterY.priority = .defaultHigh
-
-        let statsBottom = statsRowStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -15)
-        statsBottom.priority = UILayoutPriority(999)
-
+        let modelWidth = companion.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.4)
+        modelWidth.priority = .defaultHigh
+        let bottom = statsRowStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        bottom.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
-            avatarButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
-            avatarButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            avatarButton.widthAnchor.constraint(equalToConstant: 68),
-            avatarButton.heightAnchor.constraint(equalToConstant: 68),
-
-            avatarImageView.topAnchor.constraint(equalTo: avatarButton.topAnchor),
-            avatarImageView.leadingAnchor.constraint(equalTo: avatarButton.leadingAnchor),
-            avatarImageView.trailingAnchor.constraint(equalTo: avatarButton.trailingAnchor),
-            avatarImageView.bottomAnchor.constraint(equalTo: avatarButton.bottomAnchor),
-
-            cameraBadge.trailingAnchor.constraint(equalTo: avatarButton.trailingAnchor, constant: 2),
-            cameraBadge.bottomAnchor.constraint(equalTo: avatarButton.bottomAnchor, constant: 2),
-            cameraBadge.widthAnchor.constraint(equalToConstant: 22),
-            cameraBadge.heightAnchor.constraint(equalToConstant: 22),
-
-            cameraIcon.centerXAnchor.constraint(equalTo: cameraBadge.centerXAnchor),
-            cameraIcon.centerYAnchor.constraint(equalTo: cameraBadge.centerYAnchor),
-
-            editPillView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            editPillView.centerYAnchor.constraint(equalTo: avatarButton.centerYAnchor),
-            editPillView.heightAnchor.constraint(equalToConstant: 24),
-
-            editPillLabel.leadingAnchor.constraint(equalTo: editPillView.leadingAnchor, constant: 10),
-            editPillLabel.trailingAnchor.constraint(equalTo: editPillView.trailingAnchor, constant: -10),
-            editPillLabel.centerYAnchor.constraint(equalTo: editPillView.centerYAnchor),
-
-            greetingIconView.widthAnchor.constraint(equalToConstant: 13),
-            greetingIconView.heightAnchor.constraint(equalToConstant: 13),
-
-            textStack.leadingAnchor.constraint(equalTo: avatarButton.trailingAnchor, constant: 14),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: editPillView.leadingAnchor, constant: -10),
-            textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 14),
-            textCenterY,
-
-            statsRowStack.topAnchor.constraint(greaterThanOrEqualTo: avatarButton.bottomAnchor, constant: 14),
-            statsRowStack.topAnchor.constraint(greaterThanOrEqualTo: textStack.bottomAnchor, constant: 14),
-            statsRowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            statsRowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            statsBottom,
+            photoView.centerXAnchor.constraint(equalTo: edit.centerXAnchor),
+            photoView.centerYAnchor.constraint(equalTo: edit.centerYAnchor),
+            photoView.widthAnchor.constraint(equalToConstant: 30),
+            photoView.heightAnchor.constraint(equalToConstant: 30),
+            edit.widthAnchor.constraint(equalToConstant: 44),
+            edit.heightAnchor.constraint(equalToConstant: 44),
+            picker.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            textStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
+            textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            textStack.trailingAnchor.constraint(equalTo: companion.leadingAnchor, constant: -4),
+            companion.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            companion.topAnchor.constraint(equalTo: contentView.topAnchor),
+            modelWidth,
+            companion.widthAnchor.constraint(lessThanOrEqualToConstant: 186),
+            companion.heightAnchor.constraint(equalTo: companion.widthAnchor, multiplier: 1.06),
+            statsRowStack.topAnchor.constraint(greaterThanOrEqualTo: textStack.bottomAnchor, constant: 12),
+            statsRowStack.topAnchor.constraint(greaterThanOrEqualTo: companion.bottomAnchor, constant: 8),
+            statsRowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            statsRowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            bottom
         ])
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        refreshDynamicColors()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            refreshDynamicColors()
-        }
-    }
+    @objc private func editProfile() { onEdit?() }
 
     func configure(
         profile: UserProfile,
         greeting: UserProfileGreeting,
-        avatarImage: UIImage,
+        progress: MascotProgress,
+        photo: UIImage?,
         favoritesCount: Int,
         historyCount: Int,
         mediaLibraryCount: Int
     ) {
-        avatarImageView.image = avatarImage
+        let id = progress.selected ?? UserProfile.resolvedPunkPresetAvatarId(for: profile.presetAvatarId)
+        companion.configure(index: (UserProfile.presetAvatarIds.firstIndex(of: id) ?? 0) + 1)
+        picker.setContent(title: progress.selected == nil ? "选伙伴" : "换伙伴", symbolName: "pawprint.fill")
+        photoView.image = photo
+        photoView.isHidden = photo == nil
+        edit.setImage(photo == nil ? UIImage(systemName: "pencil") : nil, for: .normal)
         greetingIconView.image = MarcoSymbols.image(
             greeting.symbolName,
             pointSize: 11.5,
@@ -3708,7 +3688,10 @@ private final class MineProfileCardCell: UITableViewCell {
         nicknameLabel.text = profile.nickname
         bioLabel.text = UserProfile.isDefaultBio(profile.bio) ? greeting.subtitle : profile.bio
 
-        let shouldRoll = window != nil
+        for (control, value) in zip(statsRowStack.arrangedSubviews, [favoritesCount, historyCount, mediaLibraryCount]) {
+            control.accessibilityValue = String(value)
+        }
+        let shouldRoll = window != nil && !UIAccessibility.isReduceMotionEnabled
         favoritesRollingView.setValue(favoritesCount, suffix: "", animated: shouldRoll)
         historyRollingView.setValue(historyCount, suffix: "", animated: shouldRoll)
         mediaRollingView.setValue(mediaLibraryCount, suffix: "", animated: shouldRoll)
@@ -5131,6 +5114,7 @@ public final class LibraryViewController: UIViewController,
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         applyAdaptiveHeaderLayout(for: traitCollection)
+        handleGreetingRefreshNeeded()
         if let pending = pendingShortcutSegment {
             pendingShortcutSegment = nil
             applySegmentShortcut(pending)
@@ -5180,7 +5164,7 @@ public final class LibraryViewController: UIViewController,
         tableView.dragInteractionEnabled = true
         tableView.dragDelegate = self
         tableView.dropDelegate = self
-        tableView.register(MineProfileCardCell.self, forCellReuseIdentifier: MineProfileCardCell.reuseIdentifier)
+        tableView.register(MineCompanionCell.self, forCellReuseIdentifier: MineCompanionCell.reuseIdentifier)
         tableView.register(MineBentoDualCardCell.self, forCellReuseIdentifier: MineBentoDualCardCell.reuseIdentifier)
         tableView.register(MineRecentWatchStripCell.self, forCellReuseIdentifier: MineRecentWatchStripCell.reuseIdentifier)
         tableView.register(MineAssetRowCell.self, forCellReuseIdentifier: MineAssetRowCell.reuseIdentifier)
@@ -5380,8 +5364,24 @@ public final class LibraryViewController: UIViewController,
         }
     }
 
+    private var greetingTimer: Timer?
+
     @objc private func handleGreetingRefreshNeeded() {
+        greetingTimer?.invalidate()
+        guard viewIfLoaded?.window != nil else { return }
         refreshProfileCardGreetingSilently()
+        guard let next = Calendar.current.dateInterval(of: .hour, for: Date())?.end else { return }
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.handleGreetingRefreshNeeded() }
+        }
+        greetingTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    public override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        greetingTimer?.invalidate()
+        greetingTimer = nil
     }
 
     private func refreshProfileCardGreetingSilently() {
@@ -5390,14 +5390,17 @@ public final class LibraryViewController: UIViewController,
               tableView.numberOfRows(inSection: 0) > 0
         else { return }
         let idx = IndexPath(row: 0, section: 0)
-        if let cell = tableView.cellForRow(at: idx) as? MineProfileCardCell {
+        if let cell = tableView.cellForRow(at: idx) as? MineCompanionCell {
             let profile = store.storage.userProfile()
             let greeting = UserProfile.timeOfDayGreeting(isPrivate: store.isPrivacySpaceUnlocked)
-            let avatarImg = MineAvatarArtworkRenderer.loadDisplayAvatar(for: profile, storage: store.storage, pointSize: 66)
+            let photo = store.storage.customAvatarFileURL().map { _ in
+                MineAvatarArtworkRenderer.loadDisplayAvatar(for: profile, storage: store.storage, pointSize: 30)
+            }
             cell.configure(
                 profile: profile,
                 greeting: greeting,
-                avatarImage: avatarImg,
+                progress: store.storage.mascotProgress(config: store.config),
+                photo: photo,
                 favoritesCount: favoritesCount,
                 historyCount: recentWatchHistory.count,
                 mediaLibraryCount: mountedMediaEntries.count
@@ -5521,17 +5524,16 @@ public final class LibraryViewController: UIViewController,
     // MARK: - Profile & Avatar Actions
 
     private func presentAvatarActionSheet(sourceView: UIView?) {
-        let sheet = UIAlertController(title: "更换个人头像", message: nil, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: "个人资料", message: nil, preferredStyle: .actionSheet)
         anchorPopover(sheet, to: sourceView)
-
-        sheet.addAction(UIAlertAction(title: "从系统相册选取照片", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "编辑昵称与签名", style: .default) { [weak self] _ in
+            self?.presentEditProfileAlert()
+        })
+        sheet.addAction(UIAlertAction(title: "从相册选取照片", style: .default) { [weak self] _ in
             self?.presentPhotoPicker()
         })
-        sheet.addAction(UIAlertAction(title: "选择内置朋克小怪物头像", style: .default) { [weak self] _ in
-            self?.presentPresetAvatarPicker()
-        })
         if store.storage.customAvatarFileURL() != nil {
-            sheet.addAction(UIAlertAction(title: "恢复默认头像", style: .destructive) { [weak self] _ in
+            sheet.addAction(UIAlertAction(title: "移除个人照片", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.removeCustomAvatar()
                 MineAvatarArtworkRenderer.invalidateCustomAvatarCache()
@@ -5572,21 +5574,21 @@ public final class LibraryViewController: UIViewController,
 
     private func presentPresetAvatarPicker() {
         let profile = store.storage.userProfile()
-        let hasCustom = store.storage.customAvatarFileURL() != nil
+        let privateSpace = store.isPrivacySpaceUnlocked
         let picker = PresetAvatarPickerViewController(
-            selectedPresetId: profile.presetAvatarId,
-            hasCustomPhoto: hasCustom
-        ) { [weak self] chosenId in
-            guard let self = self else { return }
-            self.store.storage.removeCustomAvatar()
-            MineAvatarArtworkRenderer.invalidateCustomAvatarCache()
-            self.store.storage.updateUserProfile { $0.presetAvatarId = chosenId }
-            MarcoHaptics.success()
-            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            initial: profile.presetAvatarId,
+            progress: store.storage.mascotProgress(config: store.config),
+            privateSpace: privateSpace
+        ) { [weak self] id in
+            guard let self, self.store.isPrivacySpaceUnlocked == privateSpace,
+                  self.store.storage.chooseMascot(id, config: self.store.config, inPrivateSpace: privateSpace)
+            else { return false }
+            self.refreshProfileCardGreetingSilently()
+            return true
         }
         let options = MarcoModalOptions(
-            detents: [.medium],
-            preferredFormSheetSize: CGSize(width: 420, height: 340),
+            detents: [.large],
+            preferredFormSheetSize: CGSize(width: 450, height: 740),
             prefersGrabberVisible: true,
             wrapInNavigationController: true
         )
@@ -5842,21 +5844,25 @@ public final class LibraryViewController: UIViewController,
         switch indexPath.section {
         case 0:
             let cell = tableView.dequeueReusableCell(
-                withIdentifier: MineProfileCardCell.reuseIdentifier,
+                withIdentifier: MineCompanionCell.reuseIdentifier,
                 for: indexPath
-            ) as! MineProfileCardCell
+            ) as! MineCompanionCell
             let profile = store.storage.userProfile()
             let greeting = UserProfile.timeOfDayGreeting(isPrivate: store.isPrivacySpaceUnlocked)
-            let avatarImg = MineAvatarArtworkRenderer.loadDisplayAvatar(for: profile, storage: store.storage, pointSize: 68)
+            let photo = store.storage.customAvatarFileURL().map { _ in
+                MineAvatarArtworkRenderer.loadDisplayAvatar(for: profile, storage: store.storage, pointSize: 30)
+            }
             cell.configure(
                 profile: profile,
                 greeting: greeting,
-                avatarImage: avatarImg,
+                progress: store.storage.mascotProgress(config: store.config),
+                photo: photo,
                 favoritesCount: favoritesCount,
                 historyCount: recentWatchHistory.count,
                 mediaLibraryCount: mountedMediaEntries.count
             )
-            cell.onAvatarTapped = { [weak self, weak cell] in
+            cell.onAvatarTapped = { [weak self] in self?.presentPresetAvatarPicker() }
+            cell.onEdit = { [weak self, weak cell] in
                 self?.presentAvatarActionSheet(sourceView: cell)
             }
             cell.onStatTapped = { [weak self] target in
@@ -5996,8 +6002,7 @@ public final class LibraryViewController: UIViewController,
 
         switch indexPath.section {
         case 0:
-            MarcoHaptics.selection()
-            presentEditProfileAlert()
+            break
 
         case 1:
             break

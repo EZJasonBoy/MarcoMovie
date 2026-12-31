@@ -20,6 +20,8 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     case ratings = 10
     case live = 11
     case modules = 12
+    case audioVideo = 13
+    case controls = 14
 
     public var title: String {
         switch self {
@@ -27,7 +29,9 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .live: return "直播源"
         case .netdisk: return "网盘管理"
         case .mediaLibrary: return "媒体库"
-        case .playback: return "播放设置"
+        case .playback: return "播放与缓存"
+        case .audioVideo: return "音画与解码"
+        case .controls: return "手势与工具栏"
         case .modules: return "模块管理"
         case .danmu: return "弹幕与字幕"
         case .aiLab: return "AI 观影助手"
@@ -45,7 +49,9 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .live: return "添加直播地址或导入本地播放列表"
         case .netdisk: return "登录网盘、管理账号与配置中心"
         case .mediaLibrary: return "管理媒体服务器与局域网共享"
-        case .playback: return "播放器、解码、手势与工具栏"
+        case .playback: return "连播、倍速、播放信息与缓存"
+        case .audioVideo: return "解码内核、HDR、超分与人声增强"
+        case .controls: return "双击手势与播放器工具栏"
         case .modules: return "按需下载 MPV、Python、JS 等多源适配与画质模块"
         case .danmu: return "弹幕轨道、屏蔽词与在线字幕"
         case .aiLab: return "选择模型、配置接口与测试连接"
@@ -70,6 +76,8 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .netdisk: return "icloud"
         case .mediaLibrary: return "externaldrive"
         case .playback: return "play.rectangle"
+        case .audioVideo: return "waveform"
+        case .controls: return "hand.draw"
         case .modules: return "puzzlepiece.extension"
         case .danmu: return "captions.bubble"
         case .cloudSync: return "arrow.triangle.2.circlepath"
@@ -87,7 +95,9 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .live: return UIColor(red: 0.02, green: 0.51, blue: 0.70, alpha: 1)
         case .netdisk: return UIColor(red: 0.30, green: 0.30, blue: 0.81, alpha: 1)
         case .mediaLibrary: return UIColor(red: 0.22, green: 0.35, blue: 0.53, alpha: 1)
-        case .playback: return UIColor(red: 0.84, green: 0.28, blue: 0.36, alpha: 1.0)
+        case .playback: return .systemPink
+        case .audioVideo: return .systemIndigo
+        case .controls: return .systemTeal
         case .modules: return UIColor(red: 0.14, green: 0.60, blue: 0.52, alpha: 1.0)
         case .danmu: return UIColor(red: 0.90, green: 0.52, blue: 0.14, alpha: 1.0)
         case .cloudSync: return UIColor(red: 0.15, green: 0.64, blue: 0.46, alpha: 1.0)
@@ -98,10 +108,11 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
         case .about: return UIColor(red: 0.24, green: 0.56, blue: 0.88, alpha: 1.0)
         }
     }
+    public static let playbackCategories: [SettingsCategory] = [.playback, .audioVideo, .controls, .danmu]
 
     public static let groupedSections: [(title: String, items: [SettingsCategory])] = [
         ("内容与资源", [.sources, .mediaLibrary]),
-        ("观看体验", [.playback, .modules, .danmu, .aiLab]),
+        ("观看体验", [.modules, .aiLab]),
         ("界面定制", [.appearance, .ratings]),
         ("通用", [.cloudSync, .privacy, .about]),
     ]
@@ -121,6 +132,10 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
     // Keep existing shortcut identifiers on the rows that now own those actions.
     fileprivate var rowIdentifier: String {
         switch self {
+        case .playback: return "marco.settings.quick.playback"
+        case .audioVideo: return "marco.settings.quick.av"
+        case .controls: return "marco.settings.quick.controls"
+        case .danmu: return "marco.settings.quick.subtitles"
         case .sources: return "marco.settings.dashboard.sources"
         case .ratings: return "marco.settings.dashboard.ratings"
         default: return "marco.settings.category.\(self)"
@@ -135,7 +150,6 @@ private enum SettingsSearchAction {
     case openWallet
     case openConfigCenter(NetdiskProvider)
     case openHomeSectionsOrder
-    case openHeroRatings
     case openPlayerToolbar
     case openDrivePriority
     case openAddResourceLibrary
@@ -207,33 +221,27 @@ private struct SettingsSearchEntry {
         SettingsSearchEntry(title: "网盘线路优先级排序", subtitle: "调整 11 大网盘与普通直链的默认优先顺序", category: .netdisk, keywords: ["网盘", "排序", "优先级", "线路", "priority", "11大网盘"], action: .openDrivePriority),
 
         // 观看体验
-        SettingsSearchEntry(title: "全屏播放双击手势自定义", subtitle: "自定义左区、中区、右区双击快捷操作", category: .playback, keywords: ["双击手势", "左区双击", "中区双击", "右区双击", "快进", "快退", "双击", "手势", "doubletap"], action: .categoryOnly),
-        SettingsSearchEntry(title: "自定义播放器工具栏", subtitle: "14 项播放器底栏按钮拖拽排序与增减", category: .playback, keywords: ["工具栏", "按钮", "播放器", "自定义", "toolbar"], action: .openPlayerToolbar),
-        overview(.playback, keywords: ["播放", "解码", "内核", "avplayer", "mpv", "libmpv"]),
+        overview(.controls, keywords: ["双击手势", "左区双击", "中区双击", "右区双击", "快进", "快退", "双击", "手势", "doubletap"]),
+        SettingsSearchEntry(title: "自定义播放器工具栏", subtitle: "14 项播放器底栏按钮拖拽排序与增减", category: .controls, keywords: ["工具栏", "按钮", "播放器", "自定义", "toolbar"], action: .openPlayerToolbar),
+        overview(.playback, keywords: ["播放", "片头", "片尾", "跳过", "倍速", "连播", "时钟", "去广告", "hls", "缓存", "proxy", "艺术字", "缩放"]),
         overview(.modules, keywords: ["模块", "模块管理", "扩展", "插件", "mpv", "py", "python", "js", "drpy", "csp", "着色器", "shader", "cas", "去色带", "防盗链", "去广告", "嗅探", "繁简", "opencc", "module"]),
-        SettingsSearchEntry(title: "HDR 色调映射 / Anime4K / 人声增强", subtitle: "画质映射、超分着色器与夜间对白增强", category: .playback, keywords: ["hdr", "anime4k", "超分", "人声", "音效", "大缓冲", "256"], action: .categoryOnly),
-        SettingsSearchEntry(title: "跳过片头片尾 / 倍速 / 自动连播 / 缓存", subtitle: "片头片尾秒数、常驻时钟、Range Proxy 与去广告", category: .playback, keywords: ["片头", "片尾", "跳过", "倍速", "连播", "时钟", "去广告", "hls", "缓存", "proxy"], action: .categoryOnly),
+        overview(.audioVideo, keywords: ["解码", "内核", "avplayer", "mpv", "libmpv", "hdr", "anime4k", "超分", "人声", "音效", "大缓冲", "256"]),
 
-        overview(.danmu, keywords: ["速度", "字号", "透明度", "行数", "排版", "danmu"]),
-        SettingsSearchEntry(title: "弹幕屏蔽词与自定义弹弹服务器", subtitle: "管理关键词 / 正则屏蔽规则与 DandanPlay 服务器", category: .danmu, keywords: ["弹幕", "屏蔽", "正则", "弹弹", "dandan", "服务器"], action: .categoryOnly),
+        overview(.danmu, keywords: ["速度", "字号", "透明度", "行数", "排版", "danmu", "弹幕", "屏蔽", "正则", "弹弹", "dandan", "服务器", "字幕大小", "字幕位置"]),
         SettingsSearchEntry(title: "在线字幕搜索与 API 配置", subtitle: "配置射手网 (ASSRT)、OpenSubtitles 或自定义字幕搜索接口", category: .danmu, keywords: ["在线字幕", "搜索字幕", "字幕", "射手网", "assrt", "opensubtitles", "api", "token", "subtitle"], action: .openOnlineSubtitleApiConfig),
 
-        overview(.aiLab, keywords: ["AI 观影实验室", "口令", "ed25519", "模型", "deepseek", "openai", "claude", "gemini", "语义"]),
+        overview(.aiLab, keywords: ["AI 观影实验室", "AI 字幕", "字幕精译", "翻译", "口令", "ed25519", "模型", "deepseek", "openai", "claude", "gemini", "语义"]),
 
         // 界面定制
-        overview(.appearance, keywords: ["外观与首页定制", "深色", "浅色", "密度", "副标题", "缓存", "tmdb", "镜像"]),
-        overview(.ratings, keywords: ["首页", "铭牌", "豆瓣", "tmdb", "烂番茄", "爆米花", "popcorn", "imdb", "metacritic", "trakt", "letterboxd", "mdblist", "omdb", "新鲜度", "路由", "镜像", "国家", "地区", "类别", "类型", "年份", "key", "数据源"], action: .openHeroRatings),
-        SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整我的资源库、继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "我的资源库", "资源库", "home"], action: .openHomeSectionsOrder),
-        SettingsSearchEntry(title: "首页显示「我的资源库」", subtitle: "关闭后仍可在底部「我的」标签访问已挂载媒体库", category: .appearance, keywords: ["我的资源库", "资源库", "显示", "隐藏", "首页", "板块", "emby", "nas", "网盘"], action: .categoryOnly),
+        overview(.appearance, keywords: ["外观与首页定制", "深色", "浅色", "密度", "副标题", "缓存", "底部导航栏", "dock"]),
+        overview(.ratings, keywords: ["首页", "铭牌", "豆瓣", "tmdb", "烂番茄", "爆米花", "popcorn", "imdb", "metacritic", "trakt", "letterboxd", "mdblist", "omdb", "新鲜度", "路由", "镜像", "国家", "地区", "类别", "类型", "年份", "key", "数据源"]),
+        SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整我的资源库、继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "我的资源库", "资源库", "显示", "隐藏", "home"], action: .openHomeSectionsOrder),
 
         // 通用
-        overview(.cloudSync, keywords: ["同步与备份", "数据迁移"]),
-        SettingsSearchEntry(title: "WebDAV 预设与连通测试", subtitle: "坚果云 / Nextcloud / 群晖 NAS / AList 一键填入与测通", category: .cloudSync, keywords: ["webdav", "云同步", "坚果云", "nextcloud", "群晖", "synology", "alist", "同步"], action: .categoryOnly),
-        SettingsSearchEntry(title: "一键导出 / 恢复本地备份（.json）", subtitle: "导出备份文件保存至「文件」/ iCloud / 隔空投送，或从文件一键恢复", category: .cloudSync, keywords: ["导出", "备份", "恢复", "还原", "json", "文件", "export", "backup", "restore"], action: .categoryOnly),
-        SettingsSearchEntry(title: "局域网扫码快传与接收码", subtitle: "局域网互传配置二维码、电视/电脑互传", category: .cloudSync, keywords: ["扫码", "快传", "局域网", "二维码", "qr", "lan"], action: .categoryOnly),
+        overview(.cloudSync, keywords: ["数据迁移", "webdav", "云同步", "坚果云", "nextcloud", "群晖", "synology", "alist", "同步", "导出", "备份", "恢复", "还原", "json", "文件", "export", "backup", "restore", "扫码", "快传", "局域网", "二维码", "qr", "lan"]),
         overview(.privacy, keywords: ["隐私", "私密", "pin", "4位", "6位", "指纹", "faceid", "五连击"]),
 
-        overview(.about, keywords: ["软件更新", "迁移", "trollstore", "巨魔", "轻松签", "esign", "自签", "ipa", "备份", "导出", "about", "update"]),
+        overview(.about, keywords: ["软件更新", "迁移", "trollstore", "巨魔", "轻松签", "esign", "自签", "ipa", "about", "update"]),
     ]
 }
 
@@ -264,385 +272,98 @@ private final class SettingsPostureObserverBag: @unchecked Sendable {
     }
 }
 
-private final class SettingsLiquidQuickTileControl: UIControl {
-    private let glassCard = MarcoLiquidGlassCardView(cornerRadius: 18)
-    private let highlightOverlay = UIView()
-    private let iconView = UIImageView()
-    private let titleLabel = UILabel()
-
-    init(title: String, symbol: String, identifier: String) {
+private final class SettingsLiquidQuickTileControl: UIButton {
+    init(category: SettingsCategory) {
         super.init(frame: .zero)
-        translatesAutoresizingMaskIntoConstraints = false
-        accessibilityIdentifier = identifier
-        accessibilityLabel = title
-        accessibilityTraits = .button
-
-        glassCard.translatesAutoresizingMaskIntoConstraints = false
-        glassCard.isUserInteractionEnabled = false
-        addSubview(glassCard)
-
-        highlightOverlay.translatesAutoresizingMaskIntoConstraints = false
-        highlightOverlay.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-        highlightOverlay.alpha = 0
-        highlightOverlay.isUserInteractionEnabled = false
-        glassCard.contentView.addSubview(highlightOverlay)
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        iconView.isUserInteractionEnabled = false
-        iconView.image = MarcoSymbols.image(symbol, pointSize: 21, weight: .regular)?
-            .withRenderingMode(.alwaysTemplate)
-        glassCard.contentView.addSubview(iconView)
-
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.text = title
-        titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
-        titleLabel.textAlignment = .center
-        titleLabel.numberOfLines = 1
-        titleLabel.adjustsFontSizeToFitWidth = true
-        titleLabel.minimumScaleFactor = 0.82
-        titleLabel.isUserInteractionEnabled = false
-        glassCard.contentView.addSubview(titleLabel)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 78),
-
-            glassCard.topAnchor.constraint(equalTo: topAnchor),
-            glassCard.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glassCard.trailingAnchor.constraint(equalTo: trailingAnchor),
-            glassCard.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            highlightOverlay.topAnchor.constraint(equalTo: glassCard.contentView.topAnchor),
-            highlightOverlay.leadingAnchor.constraint(equalTo: glassCard.contentView.leadingAnchor),
-            highlightOverlay.trailingAnchor.constraint(equalTo: glassCard.contentView.trailingAnchor),
-            highlightOverlay.bottomAnchor.constraint(equalTo: glassCard.contentView.bottomAnchor),
-
-            iconView.centerXAnchor.constraint(equalTo: glassCard.contentView.centerXAnchor),
-            iconView.topAnchor.constraint(equalTo: glassCard.contentView.topAnchor, constant: 15),
-            iconView.widthAnchor.constraint(equalToConstant: 26),
-            iconView.heightAnchor.constraint(equalToConstant: 24),
-
-            titleLabel.topAnchor.constraint(equalTo: iconView.bottomAnchor, constant: 9),
-            titleLabel.leadingAnchor.constraint(equalTo: glassCard.contentView.leadingAnchor, constant: 4),
-            titleLabel.trailingAnchor.constraint(equalTo: glassCard.contentView.trailingAnchor, constant: -4),
-        ])
-
-        refreshInkColors()
+        let title: String
+        switch category {
+        case .playback: title = "播放"
+        case .audioVideo: title = "音画"
+        case .controls: title = "操控"
+        case .danmu: title = "弹幕字幕"
+        default: title = category.title
+        }
+        accessibilityIdentifier = category.rowIdentifier
+        accessibilityLabel = category.title
+        accessibilityHint = category.subtitle
+        let icon = MarcoSymbols.image(category.symbolName, pointSize: 21, weight: .medium)
+        let font = UIFont.preferredFont(forTextStyle: .footnote)
+        let tileHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: max(78, ceil(font.lineHeight) + 56))
+        tileHeight.isActive = true
+        if #available(iOS 15.0, *) {
+            var config = UIButton.Configuration.tinted()
+            config.baseBackgroundColor = .secondarySystemGroupedBackground
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                config = .glass()
+            }
+            #endif
+            config.cornerStyle = .fixed
+            config.background.cornerRadius = 20
+            config.image = icon
+            config.imagePlacement = .top
+            config.imagePadding = 8
+            config.title = title
+            config.titleAlignment = .center
+            config.titleLineBreakMode = .byCharWrapping
+            config.baseForegroundColor = .label
+            config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 3, bottom: 10, trailing: 3)
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var attributes = attributes
+                attributes.font = font
+                return attributes
+            }
+            configuration = config
+            titleLabel?.numberOfLines = 0
+        } else {
+            setTitle(title, for: .normal)
+            setTitleColor(.label, for: .normal)
+            setTitleColor(.secondaryLabel, for: .highlighted)
+            titleLabel?.font = font
+            titleLabel?.numberOfLines = 0
+            backgroundColor = .secondarySystemGroupedBackground
+            applyContinuousCorners(20)
+        }
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override var isHighlighted: Bool {
-        didSet {
-            UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
-                self.highlightOverlay.alpha = self.isHighlighted ? 1.0 : 0.0
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
-            }
-        }
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            refreshInkColors()
-        }
-    }
-
-    private func refreshInkColors() {
-        let isDark = traitCollection.userInterfaceStyle != .light
-        iconView.tintColor = isDark ? UIColor.white.withAlphaComponent(0.92) : UIColor.label.withAlphaComponent(0.86)
-        titleLabel.textColor = isDark ? UIColor.white.withAlphaComponent(0.88) : UIColor.label.withAlphaComponent(0.86)
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
 private final class SettingsCategoryCell: UITableViewCell {
     static let reuseIdentifier = "SettingsCategoryCell"
 
-    private let cardSliceView = UIView()
-    private let borderShapeLayer = CAShapeLayer()
-    private let dividerView = UIView()
-    private let iconView = UIImageView()
-    private let labels = UIStackView()
-    private let titleLabel = UILabel()
-    private let detailLabel = UILabel()
-    private let chevronView = UIImageView()
-
-    private var cardLeadingConstraint: NSLayoutConstraint?
-    private var cardTrailingConstraint: NSLayoutConstraint?
-    private var labelsTrailingToChevronConstraint: NSLayoutConstraint?
-    private var labelsTrailingToCardConstraint: NSLayoutConstraint?
-
-    private var isSearchResult = false
-    private var isFirstInGroup = false
-    private var isLastInGroup = false
-    private var isHighlightedCategory = false
-    private var currentSymbolName = "gearshape"
-    private var lastBorderSignature: String = ""
-
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-        super.init(style: style, reuseIdentifier: reuseIdentifier)
-        isAccessibilityElement = true
-        selectionStyle = .none
-        backgroundColor = .clear
-        contentView.backgroundColor = .clear
-
-        cardSliceView.translatesAutoresizingMaskIntoConstraints = false
-        cardSliceView.layer.cornerCurve = .continuous
-        cardSliceView.clipsToBounds = true
-        contentView.addSubview(cardSliceView)
-
-        borderShapeLayer.fillColor = UIColor.clear.cgColor
-        cardSliceView.layer.addSublayer(borderShapeLayer)
-
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.contentMode = .scaleAspectFit
-        cardSliceView.addSubview(iconView)
-
-        titleLabel.font = UIFontMetrics(forTextStyle: .body).scaledFont(
-            for: .systemFont(ofSize: 16.0, weight: .regular),
-            maximumPointSize: 22
-        )
-        titleLabel.adjustsFontForContentSizeCategory = true
-        titleLabel.numberOfLines = 0
-
-        detailLabel.adjustsFontForContentSizeCategory = true
-        detailLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        labels.translatesAutoresizingMaskIntoConstraints = false
-        labels.addArrangedSubview(titleLabel)
-        labels.addArrangedSubview(detailLabel)
-        cardSliceView.addSubview(labels)
-
-        chevronView.translatesAutoresizingMaskIntoConstraints = false
-        chevronView.contentMode = .scaleAspectFit
-        chevronView.image = UIImage(
-            systemName: "chevron.right",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
-        )
-        cardSliceView.addSubview(chevronView)
-
-        dividerView.translatesAutoresizingMaskIntoConstraints = false
-        cardSliceView.addSubview(dividerView)
-
-        let minHeight = cardSliceView.heightAnchor.constraint(greaterThanOrEqualToConstant: 56)
+        super.init(style: .subtitle, reuseIdentifier: reuseIdentifier)
+        textLabel?.font = .preferredFont(forTextStyle: .body)
+        textLabel?.textColor = .label
+        detailTextLabel?.font = .preferredFont(forTextStyle: .footnote)
+        detailTextLabel?.textColor = .secondaryLabel
+        for label in [textLabel, detailTextLabel] {
+            label?.numberOfLines = 0
+            label?.adjustsFontForContentSizeCategory = true
+        }
+        let minHeight = contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
         minHeight.priority = .defaultHigh
-        let lead = cardSliceView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16)
-        let trail = cardSliceView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16)
-        let toChevron = labels.trailingAnchor.constraint(equalTo: chevronView.leadingAnchor, constant: -10)
-        let toCard = labels.trailingAnchor.constraint(equalTo: cardSliceView.trailingAnchor, constant: -16)
-        cardLeadingConstraint = lead
-        cardTrailingConstraint = trail
-        labelsTrailingToChevronConstraint = toChevron
-        labelsTrailingToCardConstraint = toCard
-
-        let pixelH = 1.0 / max(UIScreen.main.scale, 1.0)
-        NSLayoutConstraint.activate([
-            minHeight,
-            cardSliceView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            cardSliceView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-            lead,
-            trail,
-
-            iconView.leadingAnchor.constraint(equalTo: cardSliceView.leadingAnchor, constant: 18),
-            iconView.centerYAnchor.constraint(equalTo: cardSliceView.centerYAnchor),
-            iconView.widthAnchor.constraint(equalToConstant: 22),
-            iconView.heightAnchor.constraint(equalToConstant: 22),
-
-            labels.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 13),
-            labels.topAnchor.constraint(greaterThanOrEqualTo: cardSliceView.topAnchor, constant: 13),
-            labels.bottomAnchor.constraint(lessThanOrEqualTo: cardSliceView.bottomAnchor, constant: -13),
-            labels.centerYAnchor.constraint(equalTo: cardSliceView.centerYAnchor),
-            toChevron,
-
-            chevronView.trailingAnchor.constraint(equalTo: cardSliceView.trailingAnchor, constant: -18),
-            chevronView.centerYAnchor.constraint(equalTo: cardSliceView.centerYAnchor),
-            chevronView.widthAnchor.constraint(equalToConstant: 9),
-            chevronView.heightAnchor.constraint(equalToConstant: 14),
-
-            dividerView.leadingAnchor.constraint(equalTo: cardSliceView.leadingAnchor, constant: 53),
-            dividerView.trailingAnchor.constraint(equalTo: cardSliceView.trailingAnchor, constant: -16),
-            dividerView.bottomAnchor.constraint(equalTo: cardSliceView.bottomAnchor),
-            dividerView.heightAnchor.constraint(equalToConstant: pixelH),
-        ])
+        minHeight.isActive = true
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override func setHighlighted(_ highlighted: Bool, animated: Bool) {
-        super.setHighlighted(highlighted, animated: animated)
-        applySurfacePalette(pressed: highlighted)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        updateOuterGroupBorderPath()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.preferredContentSizeCategory != previousTraitCollection?.preferredContentSizeCategory {
-            updateLabelLayout()
-        }
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            lastBorderSignature = ""
-            applySurfacePalette(pressed: isHighlighted)
-            updateOuterGroupBorderPath()
-        }
-    }
-
-    private func updateLabelLayout() {
-        let stacked = isSearchResult || traitCollection.preferredContentSizeCategory >= .extraExtraLarge
-        labels.axis = stacked ? .vertical : .horizontal
-        labels.alignment = stacked ? .fill : .center
-        labels.spacing = stacked ? 3 : 8
-        detailLabel.numberOfLines = stacked ? 0 : 1
-        detailLabel.font = .preferredFont(forTextStyle: stacked ? .footnote : .subheadline)
-    }
-
-    func configure(
-        category: SettingsCategory,
-        detail: String?,
-        searchTitle: String? = nil,
-        isRegularMaster: Bool,
-        isSelectedCategory: Bool = false,
-        isFirst: Bool = true,
-        isLast: Bool = true
-    ) {
-        isHighlightedCategory = isRegularMaster && isSelectedCategory
-        isSearchResult = searchTitle != nil
-        isFirstInGroup = isFirst
-        isLastInGroup = isLast
-        currentSymbolName = category.symbolName
-
-        let sideInset: CGFloat = isRegularMaster ? 12 : 16
-        cardLeadingConstraint?.constant = sideInset
-        cardTrailingConstraint?.constant = -sideInset
-
-        let cornerRadius: CGFloat = isRegularMaster ? 18 : 24
-        var corners: CACornerMask = []
-        if isFirst { corners.insert([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
-        if isLast { corners.insert([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
-        cardSliceView.layer.cornerRadius = corners.isEmpty ? 0 : cornerRadius
-        cardSliceView.layer.maskedCorners = corners
-
-        iconView.image = MarcoSymbols.image(currentSymbolName, pointSize: 18.5, weight: .regular)?
-            .withRenderingMode(.alwaysTemplate)
-        titleLabel.text = searchTitle ?? category.title
-
-        // Rex pure Liquid Glass rows show only crisp icon + title + thin chevron in normal view;
-        // search hits retain descriptive subtitle detail.
-        let effectiveDetail: String? = isSearchResult ? detail : nil
-        detailLabel.text = effectiveDetail
-        detailLabel.isHidden = effectiveDetail == nil
-        updateLabelLayout()
-
-        chevronView.isHidden = isRegularMaster
-        labelsTrailingToChevronConstraint?.isActive = !isRegularMaster
-        labelsTrailingToCardConstraint?.isActive = isRegularMaster
-        dividerView.isHidden = isLast
-
-        accessoryType = .none
-        accessibilityIdentifier = isSearchResult ? nil : category.rowIdentifier
-        accessibilityLabel = titleLabel.text
+    func configure(category: SettingsCategory, detail: String?, searchTitle: String? = nil,
+                   isRegularMaster: Bool, isSelectedCategory: Bool = false) {
+        let selected = isRegularMaster && isSelectedCategory
+        accessibilityIdentifier = category.rowIdentifier
+        accessibilityTraits = selected ? [.button, .selected] : .button
+        imageView?.image = MarcoSymbols.image(category.symbolName, pointSize: 20, weight: .medium)?.withRenderingMode(.alwaysTemplate)
+        imageView?.tintColor = selected ? .systemBlue : category.badgeColor
+        textLabel?.text = searchTitle ?? category.title
+        accessibilityLabel = searchTitle ?? category.title
         accessibilityValue = detail
-        accessibilityTraits = isHighlightedCategory ? [.button, .selected] : .button
-
-        lastBorderSignature = ""
-        applySurfacePalette(pressed: false)
-        setNeedsLayout()
-    }
-
-    private func applySurfacePalette(pressed: Bool) {
-        let isDark = traitCollection.userInterfaceStyle != .light
-        if isHighlightedCategory {
-            cardSliceView.backgroundColor = isDark
-                ? UIColor.white.withAlphaComponent(0.14)
-                : MarcoColors.accentTint.withAlphaComponent(0.13)
-            let activeInk = isDark ? UIColor.white : MarcoColors.accentTint
-            titleLabel.textColor = activeInk
-            iconView.tintColor = activeInk
-        } else {
-            if isDark {
-                cardSliceView.backgroundColor = pressed
-                    ? UIColor(red: 0.31, green: 0.25, blue: 0.35, alpha: 0.56)
-                    : UIColor(red: 0.25, green: 0.19, blue: 0.28, alpha: 0.42)
-                titleLabel.textColor = UIColor.white.withAlphaComponent(0.94)
-                iconView.tintColor = UIColor.white.withAlphaComponent(0.88)
-            } else {
-                cardSliceView.backgroundColor = pressed
-                    ? UIColor.white.withAlphaComponent(0.94)
-                    : UIColor.white.withAlphaComponent(0.76)
-                titleLabel.textColor = UIColor.label
-                iconView.tintColor = UIColor.label.withAlphaComponent(0.82)
-            }
-        }
-        detailLabel.textColor = isDark ? UIColor.white.withAlphaComponent(0.55) : UIColor.secondaryLabel
-        chevronView.tintColor = isDark ? UIColor.white.withAlphaComponent(0.36) : UIColor.tertiaryLabel
-        dividerView.backgroundColor = isDark
-            ? UIColor.white.withAlphaComponent(0.08)
-            : UIColor.black.withAlphaComponent(0.07)
-    }
-
-    private func updateOuterGroupBorderPath() {
-        let b = cardSliceView.bounds
-        guard b.width > 4, b.height > 4 else { return }
-        let isDark = traitCollection.userInterfaceStyle != .light
-        let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
-        let lineW = 1.0 / scale
-        let r = cardSliceView.layer.cornerRadius
-        let sig = "\(Int(b.width * 2))|\(Int(b.height * 2))|\(isFirstInGroup ? 1 : 0)|\(isLastInGroup ? 1 : 0)|\(isDark ? 1 : 0)|\(Int(r))"
-        guard sig != lastBorderSignature else { return }
-        lastBorderSignature = sig
-
-        let inset = lineW * 0.5
-        let minX = inset
-        let maxX = b.width - inset
-        let minY = inset
-        let maxY = b.height - inset
-        let path = UIBezierPath()
-
-        if isFirstInGroup && isLastInGroup {
-            let full = UIBezierPath(roundedRect: b.insetBy(dx: inset, dy: inset), cornerRadius: max(0, r - inset))
-            path.append(full)
-        } else if isFirstInGroup {
-            let cr = min(max(0, r - inset), min(b.width * 0.5, b.height - inset))
-            path.move(to: CGPoint(x: minX, y: b.height))
-            path.addLine(to: CGPoint(x: minX, y: minY + cr))
-            path.addArc(withCenter: CGPoint(x: minX + cr, y: minY + cr), radius: cr, startAngle: .pi, endAngle: .pi * 1.5, clockwise: true)
-            path.addLine(to: CGPoint(x: maxX - cr, y: minY))
-            path.addArc(withCenter: CGPoint(x: maxX - cr, y: minY + cr), radius: cr, startAngle: .pi * 1.5, endAngle: 0, clockwise: true)
-            path.addLine(to: CGPoint(x: maxX, y: b.height))
-        } else if isLastInGroup {
-            let cr = min(max(0, r - inset), min(b.width * 0.5, b.height - inset))
-            path.move(to: CGPoint(x: minX, y: 0))
-            path.addLine(to: CGPoint(x: minX, y: maxY - cr))
-            path.addArc(withCenter: CGPoint(x: minX + cr, y: maxY - cr), radius: cr, startAngle: .pi, endAngle: .pi * 0.5, clockwise: false)
-            path.addLine(to: CGPoint(x: maxX - cr, y: maxY))
-            path.addArc(withCenter: CGPoint(x: maxX - cr, y: maxY - cr), radius: cr, startAngle: .pi * 0.5, endAngle: 0, clockwise: false)
-            path.addLine(to: CGPoint(x: maxX, y: 0))
-        } else {
-            path.move(to: CGPoint(x: minX, y: 0))
-            path.addLine(to: CGPoint(x: minX, y: b.height))
-            path.move(to: CGPoint(x: maxX, y: 0))
-            path.addLine(to: CGPoint(x: maxX, y: b.height))
-        }
-
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        borderShapeLayer.frame = b
-        borderShapeLayer.lineWidth = lineW
-        borderShapeLayer.strokeColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.14)
-            : UIColor.black.withAlphaComponent(0.08)).cgColor
-        borderShapeLayer.path = path.cgPath
-        CATransaction.commit()
+        detailTextLabel?.text = detail
+        accessoryType = isRegularMaster ? .none : .disclosureIndicator
+        backgroundColor = selected ? UIColor.systemBlue.withAlphaComponent(0.12) : .secondarySystemGroupedBackground
     }
 }
 
@@ -670,13 +391,28 @@ public final class SettingsSplitViewController: UIViewController,
     private var inlineSearchHeightConstraint: NSLayoutConstraint?
     private var inlineSearchTopConstraint: NSLayoutConstraint?
     private var isInlineSearchExpanded: Bool = false
-    private let masterTableView = UITableView(frame: .zero, style: .grouped)
+    private let masterTableView = UITableView(frame: .zero, style: .insetGrouped)
     private let verticalDivider = UIView()
     private let detailContainerView = UIView()
     private let detailNavController = UINavigationController()
     private let searchController = UISearchController(searchResultsController: nil)
 
-    private var selectedCategory: SettingsCategory = .sources
+    private var quickTiles: [SettingsCategory: UIButton] = [:]
+    private var selectedCategory: SettingsCategory = .sources {
+        didSet { updateSelectedTile() }
+    }
+
+    private func updateSelectedTile() {
+        for (category, button) in quickTiles {
+            let active = isRegularSplitActive == true && category == selectedCategory
+            button.isSelected = active
+            if #available(iOS 15.0, *) {
+                button.configuration?.baseForegroundColor = active ? .systemBlue : .label
+            } else {
+                button.setTitleColor(.systemBlue, for: .selected)
+            }
+        }
+    }
     private var defaultHeaderConstraints: [NSLayoutConstraint] = []
     private var duoHeaderConstraints: [NSLayoutConstraint] = []
     private var duoHeaderCenterYConstraint: NSLayoutConstraint?
@@ -862,7 +598,8 @@ public final class SettingsSplitViewController: UIViewController,
         {
             applyLayoutMode(for: traitCollection)
         }
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle ||
+            previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory {
             updatePrivacyHeaderBanner(force: true)
             masterTableView.reloadData()
         }
@@ -907,7 +644,7 @@ public final class SettingsSplitViewController: UIViewController,
             return
         }
         needsStateRefreshWhenVisible = false
-        updatePrivacyHeaderBanner(force: true)
+        updatePrivacyHeaderBanner(force: false)
         masterTableView.reloadData()
     }
 
@@ -932,7 +669,7 @@ public final class SettingsSplitViewController: UIViewController,
                 if !unlocked && showingPrivacyVC { return true }
                 guard detailNavController.viewControllers.count <= 1 else { return false }
                 switch selectedCategory {
-                case .sources, .live, .netdisk, .mediaLibrary, .playback, .danmu, .appearance, .ratings, .privacy:
+                case .sources, .live, .netdisk, .mediaLibrary, .playback, .audioVideo, .controls, .danmu, .appearance, .ratings, .privacy:
                     return true
                 case .cloudSync, .aiLab, .about, .modules:
                     return false
@@ -948,44 +685,6 @@ public final class SettingsSplitViewController: UIViewController,
         } else {
             masterTableView.reloadData()
         }
-    }
-
-    @objc private func importOuterSettingsTapped(_ sender: UIButton) {
-        MarcoHaptics.selection()
-        store.presentImportOuterSettingsSheet(from: self, sourceView: sender) { [weak self] _ in
-            guard let self = self else { return }
-            self.updatePrivacyHeaderBanner(force: true)
-            self.masterTableView.reloadData()
-            if self.isRegularSplitActive == true, self.detailNavController.viewControllers.count <= 1 {
-                self.showDetailInPlace(for: self.selectedCategory)
-            }
-        }
-    }
-
-    @objc private func handleQuickTilePlayback() {
-        MarcoHaptics.selection()
-        openCategory(.playback)
-    }
-
-    @objc private func handleQuickTileAudioVideo() {
-        MarcoHaptics.selection()
-        openCategory(.modules)
-    }
-
-    @objc private func handleQuickTileControls() {
-        MarcoHaptics.selection()
-        let vc = PlayerToolbarCustomizerViewController(store: store)
-        if isRegularSplitActive == true {
-            openCategory(.playback)
-            detailNavController.pushViewController(vc, animated: true)
-        } else {
-            navigationController?.pushViewController(vc, animated: true)
-        }
-    }
-
-    @objc private func handleQuickTileAiSubtitle() {
-        MarcoHaptics.selection()
-        openCategory(.danmu)
     }
 
     private func toggleInlineSearchBar(animated: Bool = true) {
@@ -1026,6 +725,7 @@ public final class SettingsSplitViewController: UIViewController,
             if masterTableView.tableHeaderView != nil {
                 masterTableView.tableHeaderView = nil
             }
+            quickTiles.removeAll()
             lastPrivacyBannerWidth = 0
             lastHeaderPrivacyUnlocked = nil
             return
@@ -1043,7 +743,6 @@ public final class SettingsSplitViewController: UIViewController,
         lastPrivacyBannerWidth = targetWidth
         lastHeaderPrivacyUnlocked = isPrivUnlocked
 
-        let isDark = traitCollection.userInterfaceStyle != .light
         let sideInset: CGFloat = (isRegularSplitActive == true) ? 12 : 16
         let wrapper = UIView(frame: CGRect(x: 0, y: 0, width: targetWidth, height: 140))
         wrapper.backgroundColor = .clear
@@ -1057,9 +756,8 @@ public final class SettingsSplitViewController: UIViewController,
         if isPrivUnlocked {
             let card = UIView()
             card.translatesAutoresizingMaskIntoConstraints = false
-            card.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(isDark ? 0.14 : 0.12)
+            card.backgroundColor = .secondarySystemGroupedBackground
             card.applyContinuousCorners(20)
-            card.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
 
             let iconView = UIImageView(image: MarcoSymbols.image(
                 "lock.shield.fill",
@@ -1074,42 +772,24 @@ public final class SettingsSplitViewController: UIViewController,
             let titleLabel = UILabel()
             titleLabel.translatesAutoresizingMaskIntoConstraints = false
             titleLabel.text = "隐私空间"
-            titleLabel.font = MarcoTypography.cardTitle
-            titleLabel.textColor = MarcoColors.ratingGold
+            titleLabel.font = .preferredFont(forTextStyle: .headline)
+            titleLabel.textColor = .label
             titleLabel.numberOfLines = 1
             titleLabel.adjustsFontSizeToFitWidth = true
             titleLabel.minimumScaleFactor = 0.82
 
             let subtitleLabel = UILabel()
             subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-            subtitleLabel.text = "这里的设置仅对隐私空间生效。你也可以从外部空间导入配置。"
-            subtitleLabel.font = MarcoTypography.caption
-            subtitleLabel.textColor = isDark ? UIColor.white.withAlphaComponent(0.68) : MarcoColors.secondaryText
+            subtitleLabel.text = "当前修改仅在隐私空间生效。"
+            subtitleLabel.font = .preferredFont(forTextStyle: .footnote)
+            subtitleLabel.textColor = .secondaryLabel
             subtitleLabel.numberOfLines = 0
 
-            let importBtn = UIButton(type: .system)
-            importBtn.translatesAutoresizingMaskIntoConstraints = false
-            importBtn.accessibilityIdentifier = "marco.privacy.import_outer_settings_button"
-            importBtn.setTitle(" 导入外部空间设置", for: .normal)
-            importBtn.setTitleColor(.black, for: .normal)
-            importBtn.tintColor = .black
-            importBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
-            importBtn.titleLabel?.numberOfLines = 1
-            importBtn.titleLabel?.adjustsFontSizeToFitWidth = true
-            importBtn.titleLabel?.minimumScaleFactor = 0.80
-            importBtn.setImage(
-                MarcoSymbols.image("square.and.arrow.down", pointSize: 13, weight: .semibold, hierarchicalColor: .black),
-                for: .normal
-            )
-            importBtn.backgroundColor = MarcoColors.ratingGold
-            importBtn.applyContinuousCorners(10)
-            importBtn.contentEdgeInsets = UIEdgeInsets(top: 7, left: 10, bottom: 7, right: 10)
-            importBtn.addTarget(self, action: #selector(importOuterSettingsTapped(_:)), for: .touchUpInside)
+            card.accessibilityIdentifier = "marco.settings.privacy_context"
 
             card.addSubview(iconView)
             card.addSubview(titleLabel)
             card.addSubview(subtitleLabel)
-            card.addSubview(importBtn)
 
             NSLayoutConstraint.activate([
                 iconView.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
@@ -1118,23 +798,19 @@ public final class SettingsSplitViewController: UIViewController,
                 iconView.heightAnchor.constraint(equalToConstant: 18),
 
                 titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 6),
-                titleLabel.centerYAnchor.constraint(equalTo: iconView.centerYAnchor),
+                titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
                 titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -12),
 
                 subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 4),
                 subtitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
                 subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
 
-                importBtn.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 10),
-                importBtn.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
-                importBtn.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-                importBtn.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
-                importBtn.heightAnchor.constraint(equalToConstant: 36),
+                subtitleLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
             ])
             rootStack.addArrangedSubview(card)
         }
 
-        // Rex-Style Top Quick-Experience Liquid Glass Tiles ("播放体验": 播放 / 音画 / 操控 / AI 字幕)
+        // Each tile owns its page. The list below never repeats these destinations.
         let quickBlock = UIStackView()
         quickBlock.axis = .vertical
         quickBlock.spacing = 9
@@ -1143,8 +819,8 @@ public final class SettingsSplitViewController: UIViewController,
         let quickCaption = UILabel()
         quickCaption.translatesAutoresizingMaskIntoConstraints = false
         quickCaption.text = "播放体验"
-        quickCaption.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-        quickCaption.textColor = isDark ? UIColor.white.withAlphaComponent(0.46) : UIColor.secondaryLabel
+        quickCaption.font = .preferredFont(forTextStyle: .footnote)
+        quickCaption.textColor = .secondaryLabel
         quickCaptionWrap.addSubview(quickCaption)
         NSLayoutConstraint.activate([
             quickCaption.topAnchor.constraint(equalTo: quickCaptionWrap.topAnchor),
@@ -1154,39 +830,26 @@ public final class SettingsSplitViewController: UIViewController,
         ])
         quickBlock.addArrangedSubview(quickCaptionWrap)
 
-        let tilePlayback = SettingsLiquidQuickTileControl(title: "播放", symbol: "slider.horizontal.3", identifier: "marco.settings.quick.playback")
-        tilePlayback.addTarget(self, action: #selector(handleQuickTilePlayback), for: .touchUpInside)
-
-        let tileAv = SettingsLiquidQuickTileControl(title: "音画", symbol: "play.rectangle", identifier: "marco.settings.quick.av")
-        tileAv.addTarget(self, action: #selector(handleQuickTileAudioVideo), for: .touchUpInside)
-
-        let tileCtrl = SettingsLiquidQuickTileControl(title: "操控", symbol: "hand.draw", identifier: "marco.settings.quick.controls")
-        tileCtrl.addTarget(self, action: #selector(handleQuickTileControls), for: .touchUpInside)
-
-        let tileSub = SettingsLiquidQuickTileControl(title: "AI 字幕", symbol: "captions.bubble", identifier: "marco.settings.quick.ai_subtitle")
-        tileSub.addTarget(self, action: #selector(handleQuickTileAiSubtitle), for: .touchUpInside)
-
-        if targetWidth - sideInset * 2 < 276 {
-            // Compact 2x2 grid inside narrow iPad split-sidebar master pane
-            let row1 = UIStackView(arrangedSubviews: [tilePlayback, tileAv])
-            row1.axis = .horizontal
-            row1.spacing = 8
-            row1.distribution = .fillEqually
-            let row2 = UIStackView(arrangedSubviews: [tileCtrl, tileSub])
-            row2.axis = .horizontal
-            row2.spacing = 8
-            row2.distribution = .fillEqually
-            let gridStack = UIStackView(arrangedSubviews: [row1, row2])
-            gridStack.axis = .vertical
-            gridStack.spacing = 8
-            quickBlock.addArrangedSubview(gridStack)
-        } else {
-            let tilesRow = UIStackView(arrangedSubviews: [tilePlayback, tileAv, tileCtrl, tileSub])
-            tilesRow.axis = .horizontal
-            tilesRow.spacing = 10
-            tilesRow.distribution = .fillEqually
-            quickBlock.addArrangedSubview(tilesRow)
+        quickTiles.removeAll()
+        let tiles = SettingsCategory.playbackCategories.map { category -> UIButton in
+            let tile = SettingsLiquidQuickTileControl(category: category)
+            quickTiles[category] = tile
+            tile.addAction(UIAction { [weak self] _ in
+                MarcoHaptics.selection()
+                self?.openCategory(category)
+            }, for: .touchUpInside)
+            return tile
         }
+        let minimumTileWidth = ceil(UIFont.preferredFont(forTextStyle: .footnote).pointSize * 4 + 10)
+        let availableWidth = targetWidth - sideInset * 2
+        let columns = availableWidth >= minimumTileWidth * 4 + 30 ? 4 : (availableWidth >= minimumTileWidth * 2 + 10 ? 2 : 1)
+        for start in stride(from: 0, to: tiles.count, by: columns) {
+            let row = UIStackView(arrangedSubviews: Array(tiles[start..<min(start + columns, tiles.count)]))
+            row.spacing = 10
+            row.distribution = .fillEqually
+            quickBlock.addArrangedSubview(row)
+        }
+        updateSelectedTile()
         rootStack.addArrangedSubview(quickBlock)
 
         NSLayoutConstraint.activate([
@@ -1255,7 +918,7 @@ public final class SettingsSplitViewController: UIViewController,
 
         masterTableView.translatesAutoresizingMaskIntoConstraints = false
         masterTableView.backgroundColor = .clear
-        masterTableView.separatorStyle = .none
+        masterTableView.separatorStyle = .singleLine
         if #available(iOS 15.0, *) {
             masterTableView.sectionHeaderTopPadding = 8
         }
@@ -1624,6 +1287,7 @@ public final class SettingsSplitViewController: UIViewController,
             let modeChanged = (activeSettingsLayoutModeKey != modeKey) || (isRegularSplitActive != wantSplit)
             activeSettingsLayoutModeKey = modeKey
             isRegularSplitActive = wantSplit
+            updateSelectedTile()
             if modeChanged {
                 if wantSplit {
                     if !store.isPrivacySpaceUnlocked && selectedCategory == .privacy {
@@ -1643,6 +1307,7 @@ public final class SettingsSplitViewController: UIViewController,
         guard modeKey != activeSettingsLayoutModeKey || isRegular != isRegularSplitActive else { return }
         activeSettingsLayoutModeKey = modeKey
         isRegularSplitActive = isRegular
+        updateSelectedTile()
         isDuoTabletopSplitActive = false
         isDuoBookSplitActive = false
 
@@ -1700,7 +1365,8 @@ public final class SettingsSplitViewController: UIViewController,
             let mediaCount = store.storage.embyAccounts(isPrivate: isPriv).count
                 + store.storage.mediaLibraryAccounts(isPrivate: isPriv).count
             return mediaCount == 0 ? "未添加" : "\(mediaCount) 个"
-        case .playback:
+        case .playback, .controls: return category.subtitle
+        case .audioVideo:
             return store.storage.preferences().iosEngineMode == .mpv ? "libmpv" : "AVPlayer"
         case .modules:
             let enabledCount = MarcoModuleManager.shared.enabledExpansionCount
@@ -1784,11 +1450,14 @@ public final class SettingsSplitViewController: UIViewController,
 
     private func makeDetailController(for category: SettingsCategory) -> UIViewController {
         switch category {
-        case .sources: return ConfigCenterViewController(store: store, initialTab: .subscriptions)
-        case .live: return ConfigCenterViewController(store: store, initialTab: .live)
-        case .netdisk: return ConfigCenterViewController(store: store)
+        case .sources, .live, .netdisk:
+            let wallet = ConfigCenterViewController(store: store, initialTab: category.walletTab ?? .subscriptions)
+            wallet.isSettingsDestination = true
+            return wallet
         case .mediaLibrary: return MediaLibrarySettingsViewController(store: store)
         case .playback: return PlaybackSettingsViewController(store: store)
+        case .audioVideo: return PlaybackSettingsViewController(store: store, page: .audioVideo)
+        case .controls: return PlaybackSettingsViewController(store: store, page: .controls)
         case .modules: return ModuleManagerViewController(store: store)
         case .danmu: return DanmuSettingsViewController(store: store)
         case .cloudSync: return CloudSyncAndLanSettingsViewController(store: store)
@@ -1851,10 +1520,11 @@ public final class SettingsSplitViewController: UIViewController,
         switch hit.action {
         case .openWallet:
             openCategory(SettingsSearchEntry.walletDestination(for: searchQuery))
-        case .categoryOnly, .openHeroRatings:
+        case .categoryOnly:
             openCategory(hit.category)
         case .openConfigCenter(let provider):
             let vc = ConfigCenterViewController(store: store, initialDriveFilter: provider)
+            vc.isSettingsDestination = true
             if isRegular {
                 selectedCategory = .netdisk
                 showDetailInPlace(for: .netdisk, controller: vc)
@@ -1909,39 +1579,10 @@ public final class SettingsSplitViewController: UIViewController,
         return sections[section].title
     }
 
-    public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard let title = resolvedSectionHeaderTitle(for: section) else { return nil }
-        let isDark = traitCollection.userInterfaceStyle != .light
-        let sideInset: CGFloat = (isRegularSplitActive == true) ? 16 : 20
-        let header = UIView()
-        header.backgroundColor = .clear
-
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = title
-        label.font = UIFont.systemFont(ofSize: 13, weight: .medium)
-        label.textColor = isDark ? UIColor.white.withAlphaComponent(0.46) : UIColor.secondaryLabel
-        header.addSubview(label)
-
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: sideInset),
-            label.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -sideInset),
-            label.bottomAnchor.constraint(equalTo: header.bottomAnchor, constant: -8),
-        ])
-        return header
+    public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        resolvedSectionHeaderTitle(for: section)
     }
 
-    public func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
-        section == 0 ? 30 : 34
-    }
-
-    public func tableView(_ tableView: UITableView, viewForFooterInSection section: Int) -> UIView? {
-        UIView()
-    }
-
-    public func tableView(_ tableView: UITableView, heightForFooterInSection section: Int) -> CGFloat {
-        8
-    }
 
     public func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         if isSearching {
@@ -1959,15 +1600,12 @@ public final class SettingsSplitViewController: UIViewController,
         ) as! SettingsCategoryCell
         let isRegularMaster = isRegularSplitActive == true
         if isSearching {
-            let total = filteredSearchHits.count
             let hit = filteredSearchHits[indexPath.row]
             cell.configure(
                 category: hit.category,
                 detail: hit.subtitle,
                 searchTitle: hit.title,
-                isRegularMaster: isRegularMaster,
-                isFirst: indexPath.row == 0,
-                isLast: indexPath.row == max(0, total - 1)
+                isRegularMaster: isRegularMaster
             )
         } else {
             let items = visibleGroupedSections()[indexPath.section].items
@@ -1976,9 +1614,7 @@ public final class SettingsSplitViewController: UIViewController,
                 category: category,
                 detail: isRegularMaster ? nil : liveStatusText(for: category),
                 isRegularMaster: isRegularMaster,
-                isSelectedCategory: category == selectedCategory.settingsRow,
-                isFirst: indexPath.row == 0,
-                isLast: indexPath.row == max(0, items.count - 1)
+                isSelectedCategory: category == selectedCategory.settingsRow
             )
         }
         return cell

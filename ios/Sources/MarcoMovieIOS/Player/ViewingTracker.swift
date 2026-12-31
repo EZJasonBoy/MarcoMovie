@@ -15,6 +15,8 @@ final class ViewingTracker {
     private var credits: ViewingCredits?
     private var resolvedCast: [CastMember] = []
     private var item: WatchHistoryItem?
+    private var episodeID: String?
+    private var stream: MarcoSharedPlaybackSession.StreamKey?
     private weak var storage: IOSStorageManager?
 
     func interrupt() {
@@ -28,6 +30,8 @@ final class ViewingTracker {
         credits = nil
         resolvedCast = []
         item = nil
+        stream = nil
+        episodeID = nil
         storage = nil
     }
 
@@ -47,12 +51,21 @@ final class ViewingTracker {
             if pending > 0 { interrupt() } else { clock.interrupt() }
             return
         }
+        if let stream, stream != session.loadedStreamKey { finish() }
         let delta = clock.sample(position: session.currentPositionMs, time: CACurrentMediaTime(),
                                  speed: Double(session.currentPlaybackRate), playing: true)
         guard delta > 0 else { return }
         if item == nil {
             let video = context.video
             self.video = video
+            stream = session.loadedStreamKey
+            if let stream, context.lines.indices.contains(stream.lineIndex) {
+                let episodes = context.lines[stream.lineIndex].episodes
+                if episodes.indices.contains(stream.episodeIndex) {
+                    episodeID = MascotProgress.episodeID(name: episodes[stream.episodeIndex].name,
+                                                        index: stream.episodeIndex, count: episodes.count)
+                }
+            }
             item = WatchHistoryItem(site: site.key, id: video.id, title: video.title, subscriptionId: site.subscriptionId)
             self.storage = storage
         }
@@ -86,6 +99,6 @@ final class ViewingTracker {
         }
         guard let credits else { return }
         storage.recordViewing(item, credits: credits, milliseconds: pending, ending: lastActivity,
-                              config: AppStateStore.shared.config)
+                              config: AppStateStore.shared.config, episodeID: episodeID)
     }
 }

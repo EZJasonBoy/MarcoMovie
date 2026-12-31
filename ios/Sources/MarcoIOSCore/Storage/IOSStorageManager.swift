@@ -1104,6 +1104,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var privateFavoritesCache: [FavoriteItem] = []
     private var historyCache: [WatchHistoryItem] = []
     private var viewingJournal = ViewingJournal()
+    private var companionProgress: MascotProgress?
+    private var privateCompanion = MascotProgress()
     private var privateHistoryCache: [WatchHistoryItem] = []
     private var searchHistoryCache: [String] = []
     private var privateSearchHistoryCache: [String] = []
@@ -1327,6 +1329,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         privateFavoritesCache = readCodable(from: file("private_favorites.json")) ?? []
         historyCache = readCodable(from: file("history.json")) ?? []
         viewingJournal = readCodable(from: file("viewing-journal.json")) ?? ViewingJournal()
+        companionProgress = readCodable(from: file("companion.json"))
+        privateCompanion = readCodable(from: file("private_companion.json")) ?? MascotProgress()
         privateHistoryCache = readCodable(from: file("private_history.json")) ?? []
         searchHistoryCache = readCodable(from: file("search_history.json")) ?? []
         privateSearchHistoryCache = readCodable(from: file("private_search_history.json")) ?? []
@@ -2987,13 +2991,47 @@ public final class IOSStorageManager: @unchecked Sendable {
         return snapshot
     }
 
+    // The old journal has per-work time but no per-episode evidence. Import
+    // visible time once, before appending the first new playback sample.
+    private func publicCompanionLocked(config: CmsConfig) -> MascotProgress {
+        if let companionProgress { return companionProgress }
+        let journal = visibleViewingJournal(for: config)
+        let total = journal.dailyDurations(from: 20000101, through: 22001231).values.reduce(0, +)
+        let initial = MascotProgress(milliseconds: total)
+        companionProgress = initial
+        writeCodableAtomically(initial, to: file("companion.json"))
+        return initial
+    }
+
+    public func mascotProgress(config: CmsConfig) -> MascotProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        return isPrivateSpaceActive ? privateCompanion.privateSnapshot(earned: companionProgress) : publicCompanionLocked(config: config)
+    }
+
+    public func chooseMascot(_ id: String, config: CmsConfig, inPrivateSpace: Bool) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isPrivateSpaceActive == inPrivateSpace else { return false }
+        var progress = mascotProgress(config: config)
+        guard progress.choose(id) else { return false }
+        if inPrivateSpace { privateCompanion = progress } else { companionProgress = progress }
+        writeCodableAtomically(progress, to: file(inPrivateSpace ? "private_companion.json" : "companion.json"))
+        return true
+    }
+
     public func recordViewing(_ item: WatchHistoryItem, credits: ViewingCredits, milliseconds: Int,
-                              ending: Date, config: CmsConfig) {
+                              ending: Date, config: CmsConfig, episodeID: String? = nil) {
         lock.lock()
         defer { lock.unlock() }
         guard !isPrivateSpaceActive, isHistoryConfirmedPublic(item, config: config),
               let saved = historyCache.first(where: { $0.key == item.key }),
               isHistoryConfirmedPublic(saved, config: config) else { return }
+        guard (1...60_000).contains(milliseconds), !credits.workID.isEmpty, ending.timeIntervalSince1970.isFinite else { return }
+        var progress = publicCompanionLocked(config: config)
+        progress.record(milliseconds: milliseconds, work: credits.workID, episode: episodeID)
+        companionProgress = progress
+        writeCodableAtomically(progress, to: file("companion.json"))
         viewingJournal.append(key: viewingKey(saved), credits: credits, milliseconds: milliseconds, ending: ending)
         writeCodableAtomically(viewingJournal, to: file("viewing-journal.json"))
     }
@@ -6591,6 +6629,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         privateFavoritesCache = []
         historyCache = []
         viewingJournal = ViewingJournal()
+        companionProgress = nil
+        privateCompanion = MascotProgress()
         privateHistoryCache = []
         searchHistoryCache = []
         privateSearchHistoryCache = []

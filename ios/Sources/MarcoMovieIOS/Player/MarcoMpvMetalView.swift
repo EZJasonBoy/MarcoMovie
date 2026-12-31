@@ -881,6 +881,15 @@ public final class MarcoMpvMetalView: UIView {
     private var backgroundPiPGraceWorkItem: DispatchWorkItem?
     private var lockedIsAppInBackground = false
     private var surfaceRecovery = PlaybackSurfaceRecovery()
+    private var transition = PlaybackTransition()
+    private var queuedSeek: DispatchWorkItem?
+    private var seekSerial: UInt64 = 0
+
+    private func cancelQueuedSeek() {
+        seekSerial &+= 1
+        queuedSeek?.cancel()
+        queuedSeek = nil
+    }
     var isPresentationSuspended: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -1369,6 +1378,21 @@ public final class MarcoMpvMetalView: UIView {
         #endif
         syncPresentationDisplayLink()
         requestRender()
+        guard (wasPaused || wasSwPiP), hasLoadedCurrentFile, hasRenderedFirstFrame,
+              !audioOnly else { return }
+        if !isLiveStream && transition.targetMs == nil {
+            transition.begin(at: currentPositionMs, seeking: false)
+        }
+        // The first drawable may be discarded during scene activation. A paused
+        // decoder won't produce another frame, so re-blit after UIKit commits.
+        let token = currentLoadToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, !self.wantsPlayback, self.currentLoadToken == token,
+                  self.window != nil, !self.isHidden, !self.isPresentationSuspended,
+                  self.shouldContinueInBackgroundForPiP?() != true,
+                  UIApplication.shared.applicationState == .active else { return }
+            self.requestRender()
+        }
     }
 
     private func suspendPresentation(keepSoftwarePiP: Bool = false) {
@@ -2383,6 +2407,7 @@ public final class MarcoMpvMetalView: UIView {
         stateLock.lock()
         _ = surfaceRecovery.check(now: CACurrentMediaTime(), eligible: false)
         stateLock.unlock()
+        transition.suspend()
         progress = PlaybackProgress(now: CACurrentMediaTime())
         if !outputReady || rawPausedForCache {
             publishBuffering(true)
@@ -2400,19 +2425,22 @@ public final class MarcoMpvMetalView: UIView {
             let visible = UIApplication.shared.applicationState == .active && self.window != nil
                 && !self.isHidden && self.shouldContinueInBackgroundForPiP?() != true
             self.stateLock.lock()
+            let eligible = visible && !self.isMetalPaused
             let action = self.surfaceRecovery.check(
-                now: now, eligible: visible && !self.isMetalPaused && !self.rawPausedForCache && !self.audioOnly
+                now: now, eligible: eligible && !self.rawPausedForCache && !self.audioOnly
+                    && self.progress.state(now: now, outputReady: self.outputReady) == .playing
             )
             self.stateLock.unlock()
-            switch action {
-            case .redraw:
-                _ = self.updateDrawableSizeIfNeeded(forceRebuild: true)
-                self.requestRender()
-            case .reopen:
+            let transitionAction = self.transition.check(
+                now: now, eligible: eligible, positionMs: self.currentPositionMs,
+                outputReady: self.outputReady && !self.rawPausedForCache
+            )
+            if transitionAction == .reopen || action == .reopen {
                 self.delegate?.mpvMetalViewNeedsVideoRecovery(self)
                 guard self.currentLoadToken == token else { return }
-            case .none:
-                break
+            } else if transitionAction == .redraw || action == .redraw {
+                _ = self.updateDrawableSizeIfNeeded(forceRebuild: true)
+                self.requestRender()
             }
             if !visible {
                 // Do not count suspension, PiP or a detached stage as a decoder stall.
@@ -2674,6 +2702,8 @@ public final class MarcoMpvMetalView: UIView {
         originalUrl: URL? = nil,
         videoRemarks: String = ""
     ) {
+        cancelQueuedSeek()
+        transition = PlaybackTransition()
         if let plan = adaptivePlan {
             activeAdaptivePlan = plan
             activeDecoderTier = plan.decoderTier
@@ -2854,6 +2884,9 @@ public final class MarcoMpvMetalView: UIView {
             let stillValid = !self.isDestroyed && self.currentLoadToken == activeLoadToken
             self.stateLock.unlock()
             guard stillValid else { return }
+            // Mini-player mute may have been set while recovery had no bridge.
+            // Restore it before the replacement stream can produce audio.
+            self.setVolume(self.currentVolume)
             target.command(["loadfile", url.absoluteString, "replace"])
             if !isLive {
                 // Ultra-low 80ms failsafe so initial file-sync frame hold never delays first-frame display.
@@ -3044,6 +3077,16 @@ public final class MarcoMpvMetalView: UIView {
 
     public func play() {
         if !wantsPlayback {
+            if !isLiveStream && outputReady && transition.targetMs == nil {
+                transition.begin(at: currentPositionMs, seeking: false)
+            }
+            // A cached re-blit while paused does not prove the *next* frame
+            // can be presented. Require a fresh GPU completion after Play.
+            if outputReady && !audioOnly {
+                stateLock.lock()
+                surfaceRecovery.arm()
+                stateLock.unlock()
+            }
             wantsPlayback = true
             resetProgressWindow()
         }
@@ -3084,13 +3127,28 @@ public final class MarcoMpvMetalView: UIView {
 
     public func seek(toMs positionMs: Int64) {
         let clampedMs = max(0, positionMs)
+        cancelQueuedSeek()
         currentPositionMs = clampedMs
+        if !isLiveStream && outputReady {
+            transition.begin(at: clampedMs, seeking: true, requestID: seekSerial)
+        }
         if wantsPlayback { resetProgressWindow() }
         lastProgressPositionForBufferingClearMs = -1
         hasEmittedCompletionForCurrentLoad = false
         #if canImport(MarcoNativeBridges)
-        let sec = String(format: "%.3f", Double(clampedMs) / 1000.0)
-        bridge?.command(["seek", sec, "absolute"])
+        let serial = seekSerial
+        let token = currentLoadToken
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentLoadToken == token, self.seekSerial == serial,
+                  !self.isDestroyed, !self.hasEmittedFatalErrorForCurrentLoad else { return }
+            self.queuedSeek = nil
+            let sec = String(format: "%.3f", Double(clampedMs) / 1000.0)
+            self.bridge?.command(["seek", sec, "absolute"], requestID: serial)
+        }
+        queuedSeek = work
+        // Fold bursts of swipe / transport actions into the last absolute
+        // target before starting expensive network and decoder flushes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
         #endif
     }
 
@@ -3297,6 +3355,8 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func stop() {
+        cancelQueuedSeek()
+        transition = PlaybackTransition()
         dvProbeTask?.cancel()
         dvProbeTask = nil
         dvRpuEnrichmentTask?.cancel()
@@ -3386,6 +3446,8 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func destroy() {
+        cancelQueuedSeek()
+        transition = PlaybackTransition()
         dvProbeTask?.cancel()
         dvProbeTask = nil
         dvRpuEnrichmentTask?.cancel()
@@ -4026,7 +4088,30 @@ public final class MarcoMpvMetalView: UIView {
         case "audio-reconfig":
             syncTrackSpecPropertiesFromBridge()
 
+        case "command-accepted":
+            if queuedSeek == nil, let id = payload["requestID"] as? NSNumber {
+                transition.decoderDidSeek(requestID: id.uint64Value)
+            }
+
         case "playback-restart":
+            // A new seek invalidates the previous seek/restart pair. Read the
+            // decoder's live position only after the latest seek has settled.
+            if queuedSeek == nil, transition.targetMs != nil, let target = bridge,
+               !target.getPropertyFlag("seeking", defaultValue: true) {
+                let seconds = target.getPropertyDouble("time-pos", defaultValue: -1)
+                if seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) / 1000 {
+                    let landing = Int64((seconds * 1000).rounded())
+                    if transition.decoderDidRestart(at: landing) {
+                        currentPositionMs = landing
+                    }
+                }
+            }
+            if transition.targetMs != nil && queuedSeek == nil && !audioOnly {
+                stateLock.lock()
+                surfaceRecovery.arm()
+                stateLock.unlock()
+                if !wantsPlayback { requestRender() }
+            }
             if let target = bridge {
                 let paused = target.getPropertyFlag("pause", defaultValue: !wantsPlayback)
                 syncPlaybackIntent(paused: paused)
@@ -4082,7 +4167,10 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     private func emitCompletionOnce() {
-        guard !hasEmittedCompletionForCurrentLoad else { return }
+        // Both eof-reached and end-file can arrive while a backward seek
+        // is queued. Let an intentional jump to the end complete as usual.
+        guard !hasEmittedCompletionForCurrentLoad,
+              transition.acceptsCompletion(durationMs: currentDurationMs) else { return }
         hasEmittedCompletionForCurrentLoad = true
         bufferingDebounceWorkItem?.cancel()
         bufferingDebounceWorkItem = nil
@@ -4126,6 +4214,7 @@ public final class MarcoMpvMetalView: UIView {
         case "time-pos":
             if let sec = (value as? NSNumber)?.doubleValue, sec.isFinite && sec >= 0 {
                 let nextPosMs = Int64((sec * 1000.0).rounded())
+                guard queuedSeek == nil, transition.admit(nextPosMs) else { return }
                 if wantsPlayback && hasLoadedCurrentFile {
                     progress.observe(positionMs: nextPosMs, now: CACurrentMediaTime())
                 }
@@ -4198,6 +4287,10 @@ public final class MarcoMpvMetalView: UIView {
             // A replaced file may still publish its final pause while loadfile is pending.
             guard hasLoadedCurrentFile else { return }
             if let paused = (value as? NSNumber)?.boolValue {
+                // Property delivery is queued on the main thread. A stale
+                // background pause must not cancel a newer Play and its timer.
+                if paused == wantsPlayback,
+                   let target = bridge, target.getPropertyFlag("pause", defaultValue: paused) != paused { return }
                 syncPlaybackIntent(paused: paused)
                 if paused {
                     updateEffectiveBufferingState(pausedForCache: false, forceImmediateClear: true)

@@ -3133,6 +3133,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
         try await captureWindow(window, filename: "\(prefix)_19_v6_mine_center.png", settleSeconds: 0.3)
+        let companion = try XCTUnwrap(findView(accessibilityIdentifier: "marco.mine.companion", in: mineVC.view) as? MarcoMascotView)
+        let nickname = try XCTUnwrap(findView(accessibilityIdentifier: "marco.mine.nickname_label", in: mineVC.view))
+        XCTAssertLessThanOrEqual(nickname.convert(nickname.bounds, to: window).maxX, companion.convert(companion.bounds, to: window).minX + 1)
+        XCTAssertGreaterThan(companion.bounds.width, 60)
+        if !wantLandscape && !isPad {
+            for index in 1...8 {
+                companion.configure(index: index)
+                XCTAssertEqual(companion.accessibilityLabel, UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1]))
+                try await captureWindow(window, filename: "\(prefix)_companion_\(index).png", settleSeconds: 0.20)
+                companion.react()
+            }
+        }
 
         // 6. Settings 5 Clean Groups
         coordinator.presentDemoScreen("settings")
@@ -3233,7 +3245,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
     }
 
     func testSettingsWalletShortcutsAndSearchStayInSync() throws {
-        let categories = SettingsCategory.groupedSections.flatMap { $0.items }
+        XCTAssertEqual(SettingsCategory.playbackCategories, [.playback, .audioVideo, .controls, .danmu])
+        let categories = SettingsCategory.playbackCategories + SettingsCategory.groupedSections.flatMap { $0.items }
         XCTAssertEqual(Set(categories), Set(SettingsCategory.allCases.map(\.settingsRow)))
         XCTAssertEqual(categories.count, Set(categories).count)
         XCTAssertEqual(SettingsCategory.groupedSections.first?.items, [.sources, .mediaLibrary])
@@ -3270,6 +3283,23 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
         settings.tableView(table, didSelectRowAt: IndexPath(row: 1, section: 0))
         XCTAssertTrue(detail.topViewController is MediaLibrarySettingsViewController)
+
+        let header = try XCTUnwrap(table.tableHeaderView)
+        for (id, category) in [("playback", SettingsCategory.playback), ("av", .audioVideo),
+                               ("controls", .controls), ("subtitles", .danmu)] {
+            let button = try XCTUnwrap(findView(accessibilityIdentifier: "marco.settings.quick.\(id)", in: header) as? UIButton)
+            button.sendActions(for: .touchUpInside)
+            XCTAssertEqual(detail.topViewController?.title, category.title)
+            XCTAssertEqual(detail.viewControllers.count, 1)
+            XCTAssertTrue(button.isSelected)
+        }
+        for (term, category) in [("手势", SettingsCategory.controls), ("音画", .audioVideo),
+                                 ("连播", .playback), ("字幕位置", .danmu), ("TMDB", .ratings)] {
+            settings.searchBar(search, textDidChange: term)
+            XCTAssertEqual(settings.tableView(table, numberOfRowsInSection: 0), 1, term)
+            settings.tableView(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+            XCTAssertEqual(detail.topViewController?.title, category.title)
+        }
     }
 
     // MARK: - Sim Test 10: V7 Singleton Unification, Privacy Space Stealth, TMDB Mirrors & Mine/Route Visual Hierarchy
@@ -3443,29 +3473,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             await settle(seconds: 0.2)
         }
 
-        // 3. Appearance Settings TMDB Mirrors & Zero Ambient Glow Headers
+        // 3. TMDB has one owner under ratings, while appearance only owns layout, theme and cache.
         let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
         appearanceVC.loadViewIfNeeded()
-        appearanceVC.view.layoutIfNeeded()
         let appearanceSections = appearanceVC.numberOfSections(in: appearanceVC.tableView)
-        XCTAssertGreaterThanOrEqual(appearanceSections, 3)
-        XCTAssertEqual(
-            appearanceVC.tableView(appearanceVC.tableView, titleForHeaderInSection: 2),
-            "片方艺术字标与高清剧照",
-            "AppearanceSettingsViewController section 2 must be 片方艺术字标与高清剧照"
-        )
-        let tmdbSectionRows = appearanceVC.tableView(appearanceVC.tableView, numberOfRowsInSection: 2)
-        XCTAssertGreaterThanOrEqual(
-            tmdbSectionRows,
-            3,
-            "AppearanceSettingsViewController section 2 must expose API Key + API Mirror + Image Mirror (>= 3 rows)"
-        )
-        let tmdbRowTitles: [String] = (0..<tmdbSectionRows).compactMap { row in
-            appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: row, section: 2)).textLabel?.text
+        XCTAssertEqual(appearanceSections, 3)
+        XCTAssertEqual(appearanceVC.tableView(appearanceVC.tableView, numberOfRowsInSection: 1), 4)
+        let routeVC = TmdbRouteSettingsViewController(store: AppStateStore.shared)
+        routeVC.loadViewIfNeeded()
+        let tmdbSectionRows = routeVC.tableView(routeVC.tableView, numberOfRowsInSection: 0)
+        XCTAssertEqual(tmdbSectionRows, 4)
+        let tmdbRowTitles = (0..<tmdbSectionRows).compactMap { row in
+            routeVC.tableView(routeVC.tableView, cellForRowAt: IndexPath(row: row, section: 0)).textLabel?.text
         }
-        XCTAssertTrue(tmdbRowTitles.contains(where: { $0.contains("TMDB API Key") }))
-        XCTAssertTrue(tmdbRowTitles.contains(where: { $0.contains("TMDB API 镜像") }))
-        XCTAssertTrue(tmdbRowTitles.contains(where: { $0.contains("TMDB 图片镜像") }))
+        for term in ["TMDB API Key", "TMDB API 镜像", "TMDB 图片镜像", "测试 TMDB 连通性"] {
+            XCTAssertTrue(tmdbRowTitles.contains { $0.contains(term) })
+        }
         for section in 0..<appearanceSections {
             let header = appearanceVC.tableView(appearanceVC.tableView, titleForHeaderInSection: section) ?? ""
             XCTAssertFalse(
@@ -3475,8 +3498,6 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
 
         // 3B. Dedicated HeroRatingsSettingsViewController (8 rating toggles + 4 taxonomy toggles + 7 API route/guide rows)
-        let heroRatingsEntryCell = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 1, section: 1))
-        XCTAssertEqual(heroRatingsEntryCell.accessibilityIdentifier, "marco.settings.home.hero_ratings")
         let heroRatingsVC = HeroRatingsSettingsViewController(store: AppStateStore.shared)
         heroRatingsVC.loadViewIfNeeded()
         heroRatingsVC.view.layoutIfNeeded()
@@ -3533,10 +3554,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(mineVC.tableViewForTesting.style, .insetGrouped)
         XCTAssertGreaterThanOrEqual(mineVC.tableViewForTesting.numberOfSections, 3)
         let profileCard = try XCTUnwrap(
-            findView(accessibilityIdentifier: "marco.mine.profile_card", in: mineVC.view),
-            "LibraryViewController must mount marco.mine.profile_card"
+            findView(accessibilityIdentifier: "marco.mine.companion_header", in: mineVC.view),
+            "LibraryViewController must mount marco.mine.companion_header"
         )
-        XCTAssertFalse(profileCard.isHidden, "marco.mine.profile_card must be visible")
+        XCTAssertFalse(profileCard.isHidden, "marco.mine.companion_header must be visible")
 
         coordinator.presentDemoScreen("stage2")
         await settle(seconds: 0.55)
@@ -5031,10 +5052,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             4,
             "SettingsSplitViewController must keep exactly 4 grouped sections when Privacy header banner is mounted"
         )
-        XCTAssertNotNil(
-            findView(accessibilityIdentifier: "marco.privacy.import_outer_settings_button", in: settingsVC.view),
-            "SettingsSplitViewController must mount marco.privacy.import_outer_settings_button in header when Privacy Space is unlocked"
-        )
+        XCTAssertNotNil(findView(accessibilityIdentifier: "marco.settings.privacy_context", in: settingsVC.view))
+        XCTAssertNil(findView(accessibilityIdentifier: "marco.privacy.import_outer_settings_button", in: settingsVC.view))
+        let privacyPage = PrivacySpaceSettingsViewController(store: .shared)
+        privacyPage.loadViewIfNeeded()
+        let importRow = privacyPage.tableView(privacyPage.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+        XCTAssertEqual(importRow.accessibilityIdentifier, "marco.privacy.import_outer_settings_button")
 
         let importResult = try AppStateStore.shared.importOuterSettingsIntoPrivacySpace(scope: .allSettingsOnly)
         XCTAssertEqual(importResult.scope, .allSettingsOnly)
@@ -5074,8 +5097,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Outer publicPreferences.homeSectionHidden must remain intact after Privacy Space mutations"
         )
         XCTAssertNil(
-            findView(accessibilityIdentifier: "marco.privacy.import_outer_settings_button", in: settingsVC.view),
-            "Locking Privacy Space must remove marco.privacy.import_outer_settings_button from Settings header"
+            findView(accessibilityIdentifier: "marco.settings.privacy_context", in: settingsVC.view),
+            "Locking Privacy Space must remove its settings context"
         )
     }
 
@@ -8047,7 +8070,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         appearanceVC.loadViewIfNeeded()
         appearanceVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         appearanceVC.tableView.reloadData()
-        let dockRow = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 5, section: 1))
+        let dockRow = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 3, section: 1))
         XCTAssertEqual(dockRow.accessibilityIdentifier, "marco.settings.appearance.bottom_dock_style")
     }
 
@@ -8097,7 +8120,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         danmuSettingsVC.loadViewIfNeeded()
         danmuSettingsVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
         danmuSettingsVC.tableView.reloadData()
-        XCTAssertEqual(danmuSettingsVC.numberOfSections(in: danmuSettingsVC.tableView), 6)
+        XCTAssertEqual(danmuSettingsVC.numberOfSections(in: danmuSettingsVC.tableView), 5)
+        let appearance = danmuSettingsVC.tableView(danmuSettingsVC.tableView, cellForRowAt: IndexPath(row: 1, section: 4))
+        XCTAssertEqual(appearance.accessibilityIdentifier, "marco.settings.playback.subtitle_appearance")
         let apiRow = danmuSettingsVC.tableView(danmuSettingsVC.tableView, cellForRowAt: IndexPath(row: 0, section: 4))
         XCTAssertEqual(apiRow.accessibilityIdentifier, "marco.settings.danmu.online_subtitle_api")
 
@@ -9187,41 +9212,43 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         XCTAssertFalse(bundledSwitch.isOn)
 
-        // 4. Visual Card & Graphic Dashboards across all 7 Settings subpages (Zero overflow & interactive card mutation)
-        let visualPages: [(MarcoBaseSettingsTableController, String)] = [
-            (MediaLibrarySettingsViewController(store: store), "marco.settings.media.visual_dashboard"),
-            (PlaybackSettingsViewController(store: store), "marco.settings.playback.visual_dashboard"),
-            (DanmuSettingsViewController(store: store), "marco.settings.danmu.visual_dashboard"),
-            (CloudSyncAndLanSettingsViewController(store: store), "marco.settings.cloud.visual_dashboard"),
-            (AppearanceSettingsViewController(store: store), "marco.settings.appearance.visual_dashboard"),
-            (HeroRatingsSettingsViewController(store: store), "marco.settings.hero.visual_dashboard"),
-            (PrivacySpaceSettingsViewController(store: store), "marco.settings.privacy.visual_dashboard"),
+        // 4. Every secondary page has one set of native controls. No duplicated dashboards.
+        let playback = PlaybackSettingsViewController(store: store)
+        let audioVideo = PlaybackSettingsViewController(store: store, page: .audioVideo)
+        let controls = PlaybackSettingsViewController(store: store, page: .controls)
+        let pages: [MarcoBaseSettingsTableController] = [
+            MediaLibrarySettingsViewController(store: store), playback, audioVideo, controls,
+            DanmuSettingsViewController(store: store), CloudSyncAndLanSettingsViewController(store: store),
+            AppearanceSettingsViewController(store: store), HeroRatingsSettingsViewController(store: store),
+            PrivacySpaceSettingsViewController(store: store),
         ]
-        for (vc, dashId) in visualPages {
-            let nav = UINavigationController(rootViewController: vc)
+        for page in pages {
+            let nav = UINavigationController(rootViewController: page)
             _ = await mountInWindow(nav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
             await settle(seconds: 0.08)
             window.layoutIfNeeded()
-            let header = try XCTUnwrap(vc.tableView.tableHeaderView, "\(type(of: vc)) must mount visual card tableHeaderView")
-            XCTAssertEqual(header.accessibilityIdentifier, dashId)
-            XCTAssertGreaterThanOrEqual(header.frame.height, 140.0, "\(dashId) visual dashboard height collapsed: \(header.frame)")
-            XCTAssertLessThanOrEqual(
-                header.frame.width,
-                vc.tableView.bounds.width + 1.0,
-                "\(dashId) must never overflow tableView width"
-            )
+            XCTAssertNil(page.tableView.tableHeaderView)
+            XCTAssertEqual(page.tableView.style, .insetGrouped)
+            XCTAssertTrue(page.tableView.visibleCells.allSatisfy { $0.frame.width <= page.tableView.bounds.width + 1 })
         }
-
-        // Verify tapping an interactive visual card mutates the underlying preference immediately
-        let appearanceVC = AppearanceSettingsViewController(store: store)
-        appearanceVC.loadViewIfNeeded()
-        appearanceVC.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        appearanceVC.view.layoutIfNeeded()
-        let compactCard = try XCTUnwrap(
-            findView(accessibilityIdentifier: "marco.settings.appearance.density_card.compact", in: appearanceVC.view) as? UIControl
-        )
-        compactCard.sendActions(for: .touchUpInside)
-        XCTAssertEqual(store.storage.preferences().gridDensity, "compact")
+        for (page, counts) in [(playback, [5, 4, 3]), (audioVideo, [6]), (controls, [3, 1])] {
+            let actual = (0..<page.numberOfSections(in: page.tableView)).map {
+                page.tableView(page.tableView, numberOfRowsInSection: $0)
+            }
+            XCTAssertEqual(actual, counts)
+        }
+        let firstRow = IndexPath(row: 0, section: 0)
+        let gesture = controls.tableView(controls.tableView, cellForRowAt: firstRow)
+        XCTAssertEqual(gesture.accessibilityIdentifier, "marco.settings.double_tap.left")
+        let engine = audioVideo.tableView(audioVideo.tableView, cellForRowAt: firstRow)
+        XCTAssertEqual(engine.textLabel?.text, "默认播放内核")
+        let row = playback.tableView(playback.tableView, cellForRowAt: firstRow)
+        let toggle = try XCTUnwrap(row.accessoryView as? UISwitch)
+        let original = store.storage.preferences().autoNext
+        defer { store.storage.updatePreferences { $0.autoNext = original } }
+        toggle.isOn = !original
+        toggle.sendActions(for: .valueChanged)
+        XCTAssertEqual(store.storage.preferences().autoNext, !original)
     }
 
     func testSim28_NetdiskTypeGroupingDanmuApiGatewayAndActorProfileLibrary() async throws {
@@ -9294,14 +9321,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         await settle(seconds: 0.1)
         window.layoutIfNeeded()
 
-        XCTAssertNotNil(
-            findView(accessibilityIdentifier: "marco.settings.danmu.danmu_api_card", in: danmuVC.view),
-            "DanmuVisualDashboardView must render the interactive danmu_api gateway card"
-        )
-
-        let gatewayVC = DanmuApiGatewayConfigViewController(store: store)
-        danmuNav.pushViewController(gatewayVC, animated: false)
-        await settle(seconds: 0.1)
+        let gatewayIndex = IndexPath(row: 1, section: 0)
+        let gatewayRow = danmuVC.tableView(danmuVC.tableView, cellForRowAt: gatewayIndex)
+        XCTAssertEqual(gatewayRow.accessibilityIdentifier, "marco.settings.danmu.danmu_api_row")
+        danmuVC.tableView(danmuVC.tableView, didSelectRowAt: gatewayIndex)
+        await settle(seconds: 0.45)
+        let gatewayVC = try XCTUnwrap(danmuNav.topViewController as? DanmuApiGatewayConfigViewController)
         window.layoutIfNeeded()
 
         gatewayVC.applyDraftForTesting(
@@ -10978,11 +11003,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             200.0,
             "Favorites/History collectionView must occupy full viewport height"
         )
-        XCTAssertLessThanOrEqual(
-            hubVC.collectionViewFrameForTesting.minY,
-            hubVC.segmentedHeaderFrameForTesting.minY,
-            "CollectionView must extend full-bleed underneath the floating Liquid Glass top header"
-        )
+        let hubGrid = try XCTUnwrap(findView(accessibilityIdentifier: "marco.library.hub_collection", in: hubVC.view) as? UICollectionView)
+        let top = max(0, hubVC.view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window).minY)
+        hubNav.additionalSafeAreaInsets.top = 56
+        window.layoutIfNeeded()
+        hubVC.view.layoutIfNeeded()
+        XCTAssertEqual(hubVC.segmentedHeaderFrameForTesting.minY, top + 4, accuracy: 1)
+        XCTAssertTrue(hubGrid.clipsToBounds)
+        hubGrid.contentOffset.y = 110
+        hubVC.view.layoutIfNeeded()
+        XCTAssertGreaterThanOrEqual(hubVC.collectionViewFrameForTesting.minY, hubVC.segmentedHeaderFrameForTesting.maxY)
+        hubNav.additionalSafeAreaInsets.top = 0
+        hubGrid.contentOffset = .zero
 
         hubVC.selectHubSegment(.history, animated: true)
         await settle(seconds: 0.20)
@@ -11208,7 +11240,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         // 2. Favorites & History Hub: zero AI report button + Section 0 3D CoverFlow gallery + 4-mode switchable Section 1
         let hubVC = FavoritesHistoryHubViewController(store: store, initialSegment: .favorites)
-        let hubNav = UINavigationController(rootViewController: hubVC)
+        let hubNav = UINavigationController(rootViewController: UIViewController())
+        hubNav.pushViewController(hubVC, animated: false)
         _ = await mountInWindow(hubNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
         await settle(seconds: 0.20)
         window.layoutIfNeeded()
@@ -11216,6 +11249,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let rightItemIds = (hubVC.navigationItem.rightBarButtonItems ?? []).compactMap(\.accessibilityIdentifier)
         XCTAssertFalse(rightItemIds.contains("marco.library.hub_ai_curate"), "Hub right bar items must not duplicate Viewing Report AI entry")
 
+        let back = try XCTUnwrap(findView(accessibilityIdentifier: "marco.library.hub_back", in: hubVC.view) as? UIButton)
+        let grid = try XCTUnwrap(findView(accessibilityIdentifier: "marco.library.hub_collection", in: hubVC.view) as? UICollectionView)
+        let center = back.convert(CGPoint(x: back.bounds.midX, y: back.bounds.midY), to: window)
+        XCTAssertTrue(window.hitTest(center, with: nil)?.isDescendant(of: back) == true)
+        grid.contentOffset.y = 114
+        try await captureWindow(window, filename: "\(simEnvironment().prefix)_companion_hub_scroll.png", settleSeconds: 0.20)
+        XCTAssertGreaterThanOrEqual(grid.frame.minY, hubVC.segmentedHeaderFrameForTesting.maxY)
+        grid.contentOffset = .zero
         hubVC.setGalleryFocusedIndexForTesting(1)
         await settle(seconds: 0.08)
         XCTAssertEqual(hubVC.galleryFocusedIndexForTesting, 1)
@@ -11265,10 +11306,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
 
         // 4. Built-in TMDB dual-stack reverse proxy labels in Settings out-of-the-box
         store.storage.setTmdbMirrors(apiMirror: "", imageMirror: "")
-        let appearanceVC = AppearanceSettingsViewController(store: store)
-        appearanceVC.loadViewIfNeeded()
-        let apiMirrorCell = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 1, section: 2))
-        let imgMirrorCell = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 2, section: 2))
+        let tmdbVC = TmdbRouteSettingsViewController(store: store)
+        tmdbVC.loadViewIfNeeded()
+        let apiMirrorCell = tmdbVC.tableView(tmdbVC.tableView, cellForRowAt: IndexPath(row: 1, section: 0))
+        let imgMirrorCell = tmdbVC.tableView(tmdbVC.tableView, cellForRowAt: IndexPath(row: 2, section: 0))
         XCTAssertTrue(apiMirrorCell.detailTextLabel?.text?.contains("内置双栈反代已启用") == true)
         XCTAssertTrue(imgMirrorCell.detailTextLabel?.text?.contains("内置双栈图床反代已启用") == true)
     }

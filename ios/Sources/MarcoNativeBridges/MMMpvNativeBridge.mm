@@ -1316,6 +1316,11 @@ struct MMEaglContextScope {
                             lastTimePosEmit = SteadyClock::time_point::min();
                             [self emitEvent:@"playback-restart" payload:@{}];
                             break;
+                        case MPV_EVENT_COMMAND_REPLY:
+                            if (ev->reply_userdata != 0 && ev->error >= 0) {
+                                [self emitEvent:@"command-accepted" payload:@{@"requestID": @(ev->reply_userdata)}];
+                            }
+                            break;
                         case MPV_EVENT_SEEK:
                             lastTimePosEmit = SteadyClock::time_point::min();
                             lastSubText.clear();
@@ -1592,6 +1597,10 @@ struct MMEaglContextScope {
 }
 
 - (void)command:(NSArray<NSString *> *)args {
+    [self command:args requestID:0];
+}
+
+- (void)command:(NSArray<NSString *> *)args requestID:(uint64_t)requestID {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
     if (_destroyed.load() || !_mpv || args.count == 0) return;
     std::vector<std::string> storage;
@@ -1603,7 +1612,7 @@ struct MMEaglContextScope {
         cargs.push_back(storage.back().c_str());
     }
     cargs.push_back(NULL);
-    mpv_command_async(_mpv, 0, cargs.data());
+    mpv_command_async(_mpv, requestID, cargs.data());
 }
 
 - (void)setOnFrameReady:(void (^ _Nullable)(CVPixelBufferRef))handler {
@@ -2371,7 +2380,12 @@ struct MMEaglContextScope {
 }
 
 - (void)command:(NSArray<NSString *> *)args {
+    [self command:args requestID:0];
+}
+
+- (void)command:(NSArray<NSString *> *)args requestID:(uint64_t)requestID {
     (void)args;
+    (void)requestID;
 }
 
 - (void)setOnFrameReady:(void (^ _Nullable)(CVPixelBufferRef))handler {

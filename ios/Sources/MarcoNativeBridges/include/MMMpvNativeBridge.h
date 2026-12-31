@@ -28,6 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (double)getPropertyDouble:(NSString *)name defaultValue:(double)defaultValue;
 - (BOOL)getPropertyFlag:(NSString *)name defaultValue:(BOOL)defaultValue;
 - (void)command:(NSArray<NSString *> *)args;
+- (void)command:(NSArray<NSString *> *)args requestID:(uint64_t)requestID NS_SWIFT_NAME(command(_:requestID:));
 
 - (void)setOnFrameReady:(void (^ _Nullable)(CVPixelBufferRef pixelBuffer))handler;
 - (void)setOnEvent:(void (^ _Nullable)(NSString *eventName, NSDictionary<NSString *, id> *payload))handler;

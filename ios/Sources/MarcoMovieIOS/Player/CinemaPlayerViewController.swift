@@ -351,7 +351,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private var backgroundEnteredPositionMs: Int64 = 0
     private var needsFreshReopenOnNextPlay: Bool = false
     private var hasAttemptedFastDirectReopenAfterBackground: Bool = false
-    private var foregroundStallWatchdogWorkItem: DispatchWorkItem?
+    private var awaitingForegroundRecovery = false
     private var postFirstFrameDeferredWorkItem: DispatchWorkItem?
     private var hasTriggeredFirstFrameDeferredLoads: Bool = false
     private var pendingDeferredDanmakuLoad: Bool = false
@@ -3171,7 +3171,8 @@ public final class CinemaPlayerViewController: UIViewController,
         progressSlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchDown), for: .touchDown)
         progressSlider.addTarget(self, action: #selector(handleScrubberValueChanged), for: .valueChanged)
-        progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside])
+        progressSlider.addTarget(self, action: #selector(cancelScrubberInteraction), for: .touchCancel)
         let scrubberTap = UITapGestureRecognizer(target: self, action: #selector(handleScrubberTapped(_:)))
         scrubberTap.cancelsTouchesInView = false
         progressSlider.addGestureRecognizer(scrubberTap)
@@ -4252,6 +4253,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 applyPlaybackRate(originalRate, persist: false)
             }
         }
+        if isScrubbing { cancelScrubberInteraction() }
         if panAxis != .undecided {
             panAxis = .undecided
             hideGestureHud()
@@ -4794,8 +4796,8 @@ public final class CinemaPlayerViewController: UIViewController,
             }
 
         case .ended, .cancelled, .failed:
-            if panAxis == .horizontalSeek {
-                if recognizer.state == .ended { learnOpening(from: panStartPositionMs, to: panTargetPositionMs) }
+            if panAxis == .horizontalSeek && recognizer.state == .ended {
+                learnOpening(from: panStartPositionMs, to: panTargetPositionMs)
                 seekToPosition(ms: panTargetPositionMs)
             }
             panAxis = .undecided
@@ -4866,8 +4868,12 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             playbackSession.routeMonitor.recover()
         }
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        awaitingForegroundRecovery = false
+        if !ensureProxiesHealthy {
+            foregroundRecoveryGraceUntil = 0
+            backgroundEnteredPositionMs = 0
+            wasPlayingBeforeBackground = false
+        }
         needsFreshReopenOnNextPlay = false
         resolveTask?.cancel()
         invalidateInFlightDanmuTasks()
@@ -5964,29 +5970,27 @@ public final class CinemaPlayerViewController: UIViewController,
         if playbackSession.isAnyPipActiveOrStarting { return }
         // Snapshot active playing state & timestamp BEFORE iOS AVPlayer auto-pauses on resign-active!
         if preResignPlayingSnapshot == nil {
-            preResignPlayingSnapshot = isPlaying || playbackSession.isPlaying || avEngine.state.isPlaying
+            preResignPlayingSnapshot = playbackSession.playbackRequested || isPlaying || playbackSession.isPlaying
             preResignPositionSnapshotMs = max(0, currentPositionMs)
         }
     }
 
     private func handleAppDidEnterBackground() {
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        awaitingForegroundRecovery = false
         resetTransientInteractionState(keepActiveSpeedRate: false)
         guard !isDismissing, !context.demoPreviewMode else { return }
         if playbackSession.isAnyPipActiveOrStarting {
             return
         }
-        // When automatic inline PiP is enabled on libmpv, AVKit transitions into PiP asynchronously
-        // right around didEnterBackground; avoid marking the session suspended while auto-PiP is arming.
-        if activeEngineMode == .mpv && mpvPipCoordinator.canAutoStartInlinePiP && mpvPipCoordinator.isPipPossible {
-            return
-        }
+        // "Possible" does not mean PiP actually started. Save the intent even
+        // when AVKit can auto-start and defer ownership to an active PiP.
+        awaitingForegroundRecovery = true
         isAppCurrentlyInBackground = true
         backgroundAutoReconnectAttempts = 0
         hasAttemptedFastDirectReopenAfterBackground = false
-        wasPlayingBeforeBackground = (preResignPlayingSnapshot ?? false) || isPlaying || playbackSession.isPlaying
-        backgroundEnteredPositionMs = max(0, max(currentPositionMs, preResignPositionSnapshotMs))
+        wasPlayingBeforeBackground = preResignPlayingSnapshot ?? (playbackSession.playbackRequested || isPlaying || playbackSession.isPlaying)
+        let snapshot = preResignPlayingSnapshot == nil ? 0 : preResignPositionSnapshotMs
+        backgroundEnteredPositionMs = max(0, max(currentPositionMs, snapshot))
         preResignPlayingSnapshot = nil
         // Proactively pause AVPlayer when PiP is inactive so mediaserverd stops reading from
         // suspended 127.0.0.1 loopback proxy sockets (`AV 洗流` / Netdisk Range Proxy) in background.
@@ -6029,14 +6033,16 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func handleAppDidRecoverFromBackground(_ note: Notification) {
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        guard awaitingForegroundRecovery, !isReturningToMiniPortrait else { return }
+        awaitingForegroundRecovery = false
         isAppCurrentlyInBackground = false
         foregroundRecoveryGraceUntil = max(foregroundRecoveryGraceUntil, CACurrentMediaTime() + 35.0)
 
         guard !isDismissing,
               !context.demoPreviewMode,
               !playbackSession.isAnyPipActiveOrStarting,
+              playbackSession.loadedStreamKey != nil,
+              pendingNetdiskAuthIssue == nil,
               isViewLoaded,
               view.window != nil
         else {
@@ -6078,11 +6084,9 @@ public final class CinemaPlayerViewController: UIViewController,
             || (!errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil)
 
         if streamConnectionLikelyStale {
-            if wasPlayingBeforeBackground || (!errorOverlaySurface.isHidden && pendingNetdiskAuthIssue == nil) {
+            if wasPlayingBeforeBackground {
                 errorOverlaySurface.isHidden = true
-                if CACurrentMediaTime() - lastAutoRecoveryStartedAt >= 0.8 {
-                    recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
-                }
+                recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
             } else {
                 // User had explicitly paused before backgrounding: keep error popup hidden and reopen cleanly on next Play tap.
                 errorOverlaySurface.isHidden = true
@@ -6093,32 +6097,13 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
 
-        // Instant 0ms RAM-buffer resume with a fast 1.8s progress watchdog so any half-open TCP demuxer
-        // stall immediately fast-reopens the resolved URL without spider delay.
-        if wasPlayingBeforeBackground {
-            if !isPlaying {
-                playPlayback()
-            } else if activeEngineMode == .mpv {
-                mpvMetalView.requestRender()
-            }
-            let baselinePosMs = max(currentPositionMs, resumePosMs)
-            let watchdog = DispatchWorkItem { [weak self] in
-                guard let self = self,
-                      !self.isDismissing,
-                      self.isViewLoaded,
-                      self.view.window != nil,
-                      self.isPlaying,
-                      !self.context.demoPreviewMode,
-                      !self.playbackSession.isAnyPipActiveOrStarting
-                else { return }
-                let progressedMs = abs(self.currentPositionMs - baselinePosMs)
-                let stillStalled = (progressedMs < 200) && (self.isBuffering || !self.playbackSession.isStreamLoaded || !self.errorOverlaySurface.isHidden)
-                if stillStalled || (!self.context.isLive && progressedMs < 200) {
-                    self.recoverStreamAfterBackgroundStall(resumePositionMs: max(self.currentPositionMs, baselinePosMs))
-                }
-            }
-            foregroundStallWatchdogWorkItem = watchdog
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8, execute: watchdog)
+        // Both engines now check real progress on Play, including a manual
+        // Play minutes after resuming a paused session. A stalled engine will
+        // report isPlaying == false and still needs its recovery deadline.
+        if wasPlayingBeforeBackground && !playbackSession.playbackRequested {
+            playPlayback()
+        } else if activeEngineMode == .mpv {
+            mpvMetalView.requestRender()
         }
     }
 
@@ -6158,12 +6143,12 @@ public final class CinemaPlayerViewController: UIViewController,
             return true
         }
 
-        guard backgroundAutoReconnectAttempts < 2 else { return false }
+        // Never swallow a new decoder failure without actually scheduling a
+        // recovery. An immediate second failure uses the regular fallback.
+        guard backgroundAutoReconnectAttempts < 2, now - lastAutoRecoveryStartedAt >= 0.4 else { return false }
         backgroundAutoReconnectAttempts += 1
         errorOverlaySurface.isHidden = true
-        if now - lastAutoRecoveryStartedAt >= 0.4 {
-            recoverStreamAfterBackgroundStall(resumePositionMs: savedPosMs)
-        }
+        recoverStreamAfterBackgroundStall(resumePositionMs: savedPosMs)
         return true
     }
 
@@ -6250,6 +6235,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 ?? currentEpisode()?.allowInvalidCert
                 ?? false
             let targetEngine = activeEngineMode
+            let generation = playbackSession.transitionStartedAt
             setBufferingOverlay(visible: true, text: "正在极速恢复连接...")
             resolveTask?.cancel()
             resolveTask = Task { [weak self] in
@@ -6262,7 +6248,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     allowInvalidCert: allowCert
                 ) {
                     await MainActor.run {
-                        guard !self.isDismissing else { return }
+                        guard !Task.isCancelled, !self.isDismissing, !self.isReturningToMiniPortrait,
+                              self.playbackSession.transitionStartedAt == generation else { return }
                         self.currentResolvedURL = freshProxyUrl
                         self.startPlayback(
                             on: targetEngine,
@@ -6273,7 +6260,8 @@ public final class CinemaPlayerViewController: UIViewController,
                     }
                 } else {
                     await MainActor.run {
-                        guard !self.isDismissing else { return }
+                        guard !Task.isCancelled, !self.isDismissing, !self.isReturningToMiniPortrait,
+                              self.playbackSession.transitionStartedAt == generation else { return }
                         self.openCurrentEpisode(
                             startPositionMs: safePosMs,
                             bypassPrewarmer: true,
@@ -6297,8 +6285,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func recoverStreamAfterBackgroundStall(resumePositionMs: Int64) {
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        awaitingForegroundRecovery = false
         needsFreshReopenOnNextPlay = false
         lastAutoRecoveryStartedAt = CACurrentMediaTime()
         errorOverlaySurface.isHidden = true
@@ -7049,6 +7036,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func playPlayback() {
+        wasPlayingBeforeBackground = true
         if needsFreshReopenOnNextPlay && !context.demoPreviewMode {
             let resumeMs = context.isLive ? 0 : max(currentPositionMs, backgroundEnteredPositionMs)
             recoverStreamAfterBackgroundStall(resumePositionMs: resumeMs)
@@ -7070,8 +7058,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func pausePlayback() {
         playbackSession.routeMonitor.interrupt()
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        wasPlayingBeforeBackground = false
+        preResignPlayingSnapshot = nil
         isPlaying = false
         syncPlayPauseButtons(playing: false)
         if context.demoPreviewMode {
@@ -7101,9 +7089,10 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !context.isLive else { return }
         let clamped = currentDurationMs > 0 ? min(max(0, targetMs), currentDurationMs) : max(0, targetMs)
         currentPositionMs = clamped
+        playbackSession.currentPositionMs = clamped
         backgroundEnteredPositionMs = clamped
         if needsFreshReopenOnNextPlay && !context.demoPreviewMode {
-            recoverStreamAfterBackgroundStall(resumePositionMs: clamped)
+            if wasPlayingBeforeBackground { recoverStreamAfterBackgroundStall(resumePositionMs: clamped) }
             updateScrubberUI()
             scheduleHudAutoHide()
             return
@@ -7226,7 +7215,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func handleUnifiedPositionUpdate(positionMs: Int64, durationMs: Int64, bufferedMs: Int64) {
         if !context.demoPreviewMode {
-            guard playbackSession.loadedStreamKey != nil else { return }
+            // Late ticks from a suspended connection must not undo a paused seek.
+            guard playbackSession.loadedStreamKey != nil, !needsFreshReopenOnNextPlay else { return }
             if !playbackSession.isStreamLoaded && positionMs < currentPositionMs { return }
         }
         currentPositionMs = max(0, positionMs)
@@ -14044,7 +14034,17 @@ public final class CinemaPlayerViewController: UIViewController,
         updateScrubberPreviewOverlay(targetMs: targetMs)
     }
 
+    @objc private func cancelScrubberInteraction() {
+        guard isScrubbing else { return }
+        isScrubbing = false
+        scrubThumbHaloView.isHidden = true
+        scrubPreviewBubble.isHidden = true
+        setScrubberTrackExpanded(false, animated: false)
+        updateScrubberUI()
+    }
+
     @objc private func handleScrubberTouchUp() {
+        guard isScrubbing else { return }
         isScrubbing = false
         setScrubberTrackExpanded(false, animated: true)
         updateScrubberVisualTracks()
@@ -15333,7 +15333,9 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !isDismissing, !isReturningToMiniPortrait, activeEngineMode == .mpv,
               view === mpvMetalView, playbackSession.loadedStreamKey != nil,
               let url = currentResolvedURL, errorOverlaySurface.isHidden else { return }
-        let position = context.isLive ? 0 : max(currentPositionMs, view.currentPositionMs)
+        // The controller may still hold the old, later timestamp after a
+        // backward seek. The engine tracks the last requested / admitted time.
+        let position = context.isLive ? 0 : max(0, view.currentPositionMs)
         if !context.isLive && !playbackSession.routeMonitor.recover(reopeningVideo: true) {
             mpvMetalView(view, onError: "画面恢复后再次停滞")
             return
@@ -15654,8 +15656,7 @@ public final class CinemaPlayerViewController: UIViewController,
         cancelHudAutoHide()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
-        foregroundStallWatchdogWorkItem?.cancel()
-        foregroundStallWatchdogWorkItem = nil
+        awaitingForegroundRecovery = false
         postFirstFrameDeferredWorkItem?.cancel()
         postFirstFrameDeferredWorkItem = nil
         pendingPortraitReturnFallbackWorkItem?.cancel()
