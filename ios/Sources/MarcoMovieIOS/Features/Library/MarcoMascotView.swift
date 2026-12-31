@@ -285,7 +285,7 @@ private final class CompanionRig {
             }
             load(data, from: 4, joints: joints, skeleton: skeleton)
         } else {
-            guard data.count >= 40, data.starts(with: "MCM5".utf8) else { return }
+            guard data.count >= 40, data.starts(with: "MCM6".utf8) else { return }
             let size = data[4..<8].reversed().reduce(0) { $0 * 256 + Int($1) }
             guard size >= 32, size % 16 == 0, size + 8 < data.count else { return }
             motionData = Array(repeating: SIMD4<Float>.zero, count: size / 16)
@@ -328,12 +328,14 @@ private final class CompanionRig {
             let length = data[(offset + 4)..<(offset + 8)].reversed().reduce(0) { $0 * 256 + Int($1) }
             offset += 8
             let skinned = joint == 10
-            let stride = skinned ? 72 : 48
-            let end = offset + count * stride
+            let stride = 48
+            let geometryEnd = offset + count * stride
+            let weightsEnd = geometryEnd + (skinned ? count * 16 : 0)
+            let end = weightsEnd + (skinned ? count * 8 : 0)
             let next = end + 2 * length
             let isLid = (11...13).contains(joint) && bones.count == 18
             guard skinned || isLid || joints.indices.contains(joint), count > 0, length % 3 == 0, next <= data.count else { return }
-            let vertices = data.subdata(in: offset..<end)
+            let vertices = data.subdata(in: offset..<geometryEnd)
             func channel(_ semantic: SCNGeometrySource.Semantic, _ size: Int, _ at: Int) -> SCNGeometrySource {
                 return SCNGeometrySource(data: vertices, semantic: semantic, vectorCount: count,
                     usesFloatComponents: true, componentsPerVector: size, bytesPerComponent: 4,
@@ -375,10 +377,15 @@ private final class CompanionRig {
                     }
                 }
             } else if skinned {
-                let weights = channel(.boneWeights, 4, 48)
-                let indices = SCNGeometrySource(data: vertices, semantic: .boneIndices, vectorCount: count,
-                    usesFloatComponents: false, componentsPerVector: 4, bytesPerComponent: 2,
-                    dataOffset: 64, dataStride: stride)
+                // Skin data is always tightly packed, with no leading bytes.
+                // An interleaved vertex source is valid for positions but can
+                // be interpreted as unequal vector counts by SCNSkinner.
+                let weights = SCNGeometrySource(data: data.subdata(in: geometryEnd..<weightsEnd),
+                    semantic: .boneWeights, vectorCount: count, usesFloatComponents: true,
+                    componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0, dataStride: 16)
+                let indices = SCNGeometrySource(data: data.subdata(in: weightsEnd..<end),
+                    semantic: .boneIndices, vectorCount: count, usesFloatComponents: false,
+                    componentsPerVector: 4, bytesPerComponent: 2, dataOffset: 0, dataStride: 8)
                 let skin = SCNSkinner(baseGeometry: shape, bones: bones, boneInverseBindTransforms: rest,
                                       boneWeights: weights, boneIndices: indices)
                 skin.skeleton = skeleton

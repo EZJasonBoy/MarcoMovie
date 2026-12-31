@@ -6397,7 +6397,7 @@ def _scenekit_mesh(raw: bytes) -> bytes:
         if length != 32 + sum(samples) * (1 + 3*joints) * 16 or length+8 >= len(raw):
             raise ValueError("Invalid companion motion length")
         offset = 8 + length
-        mesh = bytearray(data[:offset])
+        mesh = bytearray(b"MCM6") + data[4:offset]
     while offset < len(data):
         if offset + header.size > len(data):
             raise ValueError("Incomplete companion batch header")
@@ -6419,6 +6419,10 @@ def _scenekit_mesh(raw: bytes) -> bytes:
         if any(index >= count for (index,) in struct.iter_unpack("<H", data[end:after])):
             raise ValueError("Invalid companion vertex index")
         mesh.extend(data[offset:start])
+        # SceneKit's skin importer requires separate, tightly packed buffers.
+        # Other attributes can share an interleaved vertex stream.
+        weight_buffer = bytearray()
+        index_buffer = bytearray()
         fmt = "<32s4B8s" if painted else "<32s4B"
         for geometry, r, g, b, a, *packed in struct.iter_unpack(fmt, data[start:end]):
             mesh.extend(geometry)
@@ -6427,7 +6431,11 @@ def _scenekit_mesh(raw: bytes) -> bytes:
                 influence, palette = packed[0][:4], packed[0][4:]
                 if sum(influence) != 255 or max(palette) > (17 if animated else 6):
                     raise ValueError("Invalid companion bone palette")
-                mesh.extend(weights.pack(*(v / 255 for v in influence), *palette))
+                if animated:
+                    weight_buffer.extend(struct.pack("<4f", *(v / 255 for v in influence)))
+                    index_buffer.extend(struct.pack("<4H", *palette))
+                else:
+                    mesh.extend(weights.pack(*(v / 255 for v in influence), *palette))
             elif joint == 10:
                 # The continuous coat uses its UV slot for compressed controls.
                 # Expand it to a normalized four-bone palette off device.
@@ -6436,6 +6444,8 @@ def _scenekit_mesh(raw: bytes) -> bytes:
                     raise ValueError("Invalid companion skin weights")
                 body = max(0.0, 1 - head - abs(arm))
                 mesh.extend(weights.pack(body, head, max(0, -arm), max(0, arm), 0, 1, 2, 3))
+        mesh.extend(weight_buffer)
+        mesh.extend(index_buffer)
         mesh.extend(data[end:after])
         offset = after
     if animated and lid_stage != 14:

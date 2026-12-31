@@ -323,8 +323,23 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             return struct.pack("<BBHI", stage, 1, count, 3) + bytes(36*count) + struct.pack("<3H", 0, 1, 2)
         eyes = lid(11) + lid(12) + lid(13)
         mesh = prepare_ios._scenekit_mesh(prefix + eyes)
-        self.assertEqual(mesh[:len(prefix)], prefix)
+        self.assertEqual(mesh[:len(prefix)], b"MCM6" + prefix[4:])
         self.assertEqual(len(mesh), len(prefix) + 3*(8+3*48+6))
+        # Use distinct values at every vertex. A single shared stream with
+        # the right total length can still cause SceneKit to reject skinning.
+        body = struct.pack("<BBHI", 10, 1, 3, 3)
+        for i in range(3):
+            body += bytes([i])*36 + bytes([255-i, i, 0, 0, i, 17-i, 0, 0])
+        body += struct.pack("<3H", 0, 1, 2)
+        result = prepare_ios._scenekit_mesh(prefix + body + eyes)
+        begin = len(prefix) + 8
+        influences = begin + 3*48
+        palette = influences + 3*16
+        for i in range(3):
+            self.assertEqual(result[begin+48*i:begin+48*i+32], bytes([i])*32)
+            self.assertAlmostEqual(struct.unpack_from("<4f", result, influences+16*i)[1], i/255)
+            self.assertEqual(struct.unpack_from("<4H", result, palette+8*i), (i, 17-i, 0, 0))
+        self.assertEqual(result[palette+24:palette+30], body[-6:])
         for bad in (prefix + lid(11), prefix + lid(13), prefix + lid(11) + lid(12,4) + lid(13),
                     prefix[:8] + bytes(32) + prefix[40:] + eyes, prefix[:32]):
             with self.assertRaises(ValueError):
