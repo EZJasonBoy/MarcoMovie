@@ -97,7 +97,7 @@ final class MarcoMascotView: UIView {
         super.layoutSubviews()
         stage.frame = bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let height = max(364, 312 * bounds.height / bounds.width)
+        let height = max(376, 318 * bounds.height / bounds.width)
         camera.fieldOfView = 2 * atan(height / 2300) * 180 / .pi
         let unit = bounds.height / height
         CATransaction.begin()
@@ -153,6 +153,16 @@ final class MarcoMascotView: UIView {
         react()
         return true
     }
+
+    #if targetEnvironment(simulator)
+    func sampleGreetingForTesting() -> UIImage {
+        stopMotion()
+        rig?.pose(.greet, 0.47, drag: 0)
+        let image = stage.snapshot()
+        stopMotion()
+        return image
+    }
+    #endif
 
     @objc func react() {
         guard !isOpening, let rig else { return }
@@ -252,20 +262,32 @@ private final class CompanionRig {
 
     init(index: Int) {
         self.index = index
-        let joints = [root, head, left, right, earL, earR, hair, lids, tail, sparks]
-        for node in [head, left, right, tail, sparks] { root.addChildNode(node) }
-        for node in [earL, earR, hair, lids] { head.addChildNode(node) }
+        // A common bind space keeps the print, fibres and underlying surface
+        // coincident even at the bend between neck and shoulder.
+        let skeleton = SCNNode()
+        root.addChildNode(skeleton)
+        for node in [tail, sparks] { root.addChildNode(node) }
+        func anchored(_ control: SCNNode, _ x: Float, _ y: Float) -> SCNNode {
+            skeleton.addChildNode(control)
+            control.position = SCNVector3(x, y, 0)
+            let bone = SCNNode()
+            control.addChildNode(bone)
+            bone.position = SCNVector3(-x, -y, 0)
+            return bone
+        }
+        let skull = anchored(head, 0, index == 0 ? 33 : -26)
+        let shoulderL = anchored(left, -41, -46)
+        let shoulderR = anchored(right, 41, -46)
+        let joints = [root, skull, shoulderL, shoulderR, earL, earR, hair, lids, tail, sparks]
+        for node in [earL, earR, hair, lids] { skull.addChildNode(node) }
         func pin(_ node: SCNNode, _ x: Float, _ y: Float) {
             node.pivot = SCNMatrix4MakeTranslation(x, y, 0)
             node.position = SCNVector3(x, y, 0)
         }
-        pin(head, 0, index == 0 ? 33 : -26)
-        pin(left, -45, -42)
-        pin(right, 45, -42)
         pin(earL, -65, 61)
         pin(earR, 65, 61)
         pin(hair, 0, 95)
-        pin(tail, 36, -108)
+        pin(tail, index == 1 || index == 7 ? -15 : 18, -105)
         pin(sparks, 0, 37)
         let eyeRows: [Float] = [211, 150, 151, 149, 147, 144, 152, 146, 155]
         pin(lids, 0, 177 - eyeRows[index])
@@ -273,25 +295,28 @@ private final class CompanionRig {
             assertionFailure("Missing bundled companion mesh")
             return
         }
-        load(data, joints: joints)
+        load(data, joints: joints, skeleton: skeleton)
         pose(.breathe, 0, drag: 0)
     }
 
-    private func load(_ data: Data, joints: [SCNNode]) {
-        guard data.starts(with: "MCM2".utf8) else { return }
+    private func load(_ data: Data, joints: [SCNNode], skeleton: SCNNode) {
+        guard data.starts(with: "MCM3".utf8) else { return }
         let portrait = index == 0 ? nil : UIImage(named: UserProfile.presetAvatarIds[index - 1])
         // Per-joint batches are already interleaved and indexed. Do not rebuild
         // the groom on the main thread, or allocate one SceneKit node per hair.
-        let stride = 48 // position, normal, UV and linear float4 color
+        let bones = [skeleton, joints[1], joints[2], joints[3]]
+        let rest = bones.map { _ in NSValue(scnMatrix4: SCNMatrix4Identity) }
         var offset = 4
         while offset + 8 <= data.count {
             let joint = Int(data[offset]), kind = Int(data[offset + 1])
             let count = Int(data[offset + 2]) + Int(data[offset + 3]) * 256
             let length = data[(offset + 4)..<(offset + 8)].reversed().reduce(0) { $0 * 256 + Int($1) }
             offset += 8
+            let skinned = joint == 10
+            let stride = skinned ? 72 : 48
             let end = offset + count * stride
             let next = end + 2 * length
-            guard joints.indices.contains(joint), count > 0, length % 3 == 0, next <= data.count else { return }
+            guard skinned || joints.indices.contains(joint), count > 0, length % 3 == 0, next <= data.count else { return }
             let vertices = data.subdata(in: offset..<end)
             func channel(_ semantic: SCNGeometrySource.Semantic, _ size: Int, _ at: Int) -> SCNGeometrySource {
                 return SCNGeometrySource(data: vertices, semantic: semantic, vectorCount: count,
@@ -317,7 +342,20 @@ private final class CompanionRig {
             material.specular.contents = UIColor(white: kind == 2 || kind == 5 ? 0.42 : 0.06, alpha: 1)
             material.shininess = kind == 5 ? 0.5 : 0.32
             shape.materials = [material]
-            joints[joint].addChildNode(SCNNode(geometry: shape))
+            let part = SCNNode(geometry: shape)
+            if skinned {
+                let weights = channel(.boneWeights, 4, 48)
+                let indices = SCNGeometrySource(data: vertices, semantic: .boneIndices, vectorCount: count,
+                    usesFloatComponents: false, componentsPerVector: 4, bytesPerComponent: 2,
+                    dataOffset: 64, dataStride: stride)
+                let skin = SCNSkinner(baseGeometry: shape, bones: bones, boneInverseBindTransforms: rest,
+                                      boneWeights: weights, boneIndices: indices)
+                skin.skeleton = skeleton
+                part.skinner = skin
+                root.addChildNode(part)
+            } else {
+                joints[joint].addChildNode(part)
+            }
             offset = next
         }
     }
@@ -342,7 +380,7 @@ private final class CompanionRig {
             blink = max(0, 1 - abs(t - 0.66) * 15)
             flick = 0.09 * recoil
         case .greet:
-            armR = 1.68 * envelope + wave * 0.41
+            armR = 1.28 * envelope + wave * 0.24
             armL = 0.18 * envelope
             tilt = 0.16 * envelope
             yaw = 0.13 * recoil
@@ -388,16 +426,41 @@ private final class CompanionRig {
             armR = armL
             tilt = 0.12 * recoil
         }
+        // Keep planted paws near the jacket and let raised paws wave in
+        // their existing arc. The listening pose keeps a hand on the earcup.
+        switch index {
+        case 1:
+            if motion == .greet { swap(&armL, &armR) }
+            armR *= 0.28
+        case 5:
+            armL *= 0.28
+        case 2:
+            armR = armR * 0.19 + wave * 0.12
+            armL *= 0.42
+        case 3:
+            armL = nod * 0.22 - tilt * 0.65
+            yaw *= 0.76
+        case 4: armR *= 0.50
+        case 6:
+            armL *= 0.30
+            armR *= 0.48
+        case 7: armL *= 0.28
+        case 8:
+            armL = armL * 0.4 + wave * 0.20
+            armR = armR * 0.4 + wave * 0.20
+        default: break
+        }
         let appear: Float = motion == .arrive ? 1 - pow(1 - t, 4) * 0.55 : 1
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         root.scale = SCNVector3(appear * (1 + squash * 0.45), appear * (1 - squash), appear)
         root.position.y = lift - 143 * squash
-        root.eulerAngles.y = yaw * 0.28
+        root.eulerAngles.y = yaw * 0.49
+        root.eulerAngles.z = isGift ? 0 : tilt * 0.28
         head.position.y = (isGift ? 33 : -26) + cap
-        head.eulerAngles = SCNVector3(nod, yaw, tilt)
-        left.eulerAngles.z = -armL
-        right.eulerAngles.z = armR
+        head.eulerAngles = SCNVector3(nod, yaw * 0.79, tilt * 0.88)
+        left.eulerAngles = SCNVector3(-0.26 * armL, 0, -armL)
+        right.eulerAngles = SCNVector3(-0.26 * armR, 0, armR)
         earL.eulerAngles.z = flick
         earR.eulerAngles.z = -flick
         hair.eulerAngles.z = -flick * 0.8

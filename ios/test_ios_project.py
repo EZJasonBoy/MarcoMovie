@@ -265,7 +265,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         batch = header + (points + bytes([255, 128, 0, 255])) * 3 + triangles
         raw = b"MCM1" + batch * 2
         mesh = prepare_ios._scenekit_mesh(raw)
-        self.assertEqual(mesh[:4], b"MCM2")
+        self.assertEqual(mesh[:4], b"MCM3")
         size = len(header) + 3 * 48 + len(triangles)
         self.assertEqual(len(mesh), 4 + 2 * size)
         for offset in [4, 4 + size]:
@@ -279,6 +279,21 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertEqual(mesh[offset + size - 6:offset + size], triangles)
         with self.assertRaises(ValueError):
             prepare_ios._scenekit_mesh(raw[:-1])
+
+    def test_companion_skin_binds_coat_and_fibres_to_the_same_rig(self) -> None:
+        # Rigid jaw, a blended left shoulder, and the right paw.
+        batch = struct.pack("<BBHI", 10, 3, 3, 3)
+        for head, arm in [(1, 0), (.25, -.5), (0, 1)]:
+            batch += bytes(24) + struct.pack("<ff", head, arm) + bytes([99, 0, 127, 255])
+        batch += struct.pack("<3H", 0, 1, 2)
+        mesh = prepare_ios._scenekit_mesh(b"MCM1" + batch)
+        self.assertEqual(len(mesh), 12 + 3 * 72 + 6)
+        for i, bind in enumerate([(0, 1, 0, 0), (.25, .25, .5, 0), (0, 0, 0, 1)]):
+            self.assertEqual(struct.unpack_from("<4f4H", mesh, 12 + 72*i + 48), bind + (0, 1, 2, 3))
+        invalid = bytearray(batch)
+        struct.pack_into("<ff", invalid, 8 + 24, 1, .2)
+        with self.assertRaises(ValueError):
+            prepare_ios._scenekit_mesh(b"MCM1" + invalid)
 
     def test_light_simulator_prepare_and_synced_assets(self) -> None:
         self.assertEqual(self.light_summary["mode"], "light-simulator")

@@ -6380,7 +6380,8 @@ def _scenekit_mesh(raw: bytes) -> bytes:
               for v in (i / 255 for i in range(256))]
     header = struct.Struct("<BBHI")
     rgba = struct.Struct("<4f")
-    mesh = bytearray(b"MCM2")
+    weights = struct.Struct("<4f4H")
+    mesh = bytearray(b"MCM3")
     data = memoryview(raw)
     offset = 4
     while offset < len(data):
@@ -6390,12 +6391,20 @@ def _scenekit_mesh(raw: bytes) -> bytes:
         start = offset + header.size
         end = start + count * 36
         after = end + indices * 2
-        if joint >= 10 or kind >= 6 or not count or not indices or indices % 3 or after > len(data):
+        if joint > 10 or kind >= 6 or not count or not indices or indices % 3 or after > len(data):
             raise ValueError("Invalid companion batch")
         mesh.extend(data[offset:start])
         for geometry, r, g, b, a in struct.iter_unpack("<32s4B", data[start:end]):
             mesh.extend(geometry)
             mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
+            if joint == 10:
+                # The continuous coat uses its UV slot for compressed controls.
+                # Expand it to a normalized four-bone palette off device.
+                head, arm = struct.unpack_from("<ff", geometry, 24)
+                if not (0 <= head <= 1 and -1 <= arm <= 1 and head + abs(arm) <= 1.00001):
+                    raise ValueError("Invalid companion skin weights")
+                body = max(0.0, 1 - head - abs(arm))
+                mesh.extend(weights.pack(body, head, max(0, -arm), max(0, arm), 0, 1, 2, 3))
         mesh.extend(data[end:after])
         offset = after
     return bytes(mesh)

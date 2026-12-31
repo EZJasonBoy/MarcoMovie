@@ -327,13 +327,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
-        var dark = 0, bright = 0, chromatic = 0
+        var dark = 0, bright = 0, chromatic = 0, torso = 0
         for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 3] > 230 {
             let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
+            // CGContext's bottom-up rows 28...40 cover the torso. A
+            // detached rigid face cannot pass without the skinned body.
+            let x = (i / 4) % side, y = i / (4 * side)
+            if (50...78).contains(x), (28...40).contains(y) { torso += 1 }
             if max(r, g, b) < 125 { dark += 1 }
             if max(r, g, b) > 145 { bright += 1 }
             if max(r, g, b) - min(r, g, b) > 18 { chromatic += 1 }
         }
+        XCTAssertGreaterThan(torso, 175, "Missing body on companion \(index)")
         XCTAssertGreaterThan(dark, 35, "Missing dark details on companion \(index)")
         XCTAssertGreaterThan(bright, 35, "Missing highlights on companion \(index)")
         XCTAssertGreaterThan(chromatic, 80, "Missing color on companion \(index)")
@@ -3199,6 +3204,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 portraits.insert(Data(SHA256.hash(data: png)))
                 try png.write(to: directory.appendingPathComponent("\(prefix)_portrait_\(index).png"))
                 try assertCompanionRendered(portrait, index: index)
+                let waving = companion.sampleGreetingForTesting()
+                let posePNG = try XCTUnwrap(waving.pngData())
+                try posePNG.write(to: directory.appendingPathComponent("\(prefix)_greeting_\(index).png"))
+                XCTAssertNotEqual(SHA256.hash(data: posePNG), SHA256.hash(data: png))
+                try assertCompanionRendered(waving, index: index)
                 companion.react()
             }
             XCTAssertEqual(portraits.count, 8)
