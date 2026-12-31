@@ -81,9 +81,13 @@ private final class HubTokenCancelBag: @unchecked Sendable {
 
 @MainActor
 internal enum LibraryHubFormatters {
-    static let favoriteHeartColor = UIColor(red: 1.0, green: 0.302, blue: 0.427, alpha: 1.0) // #FF4D6D
-    static let historyCompleteColor = UIColor(red: 0.376, green: 0.647, blue: 0.980, alpha: 1.0) // #60A5FA
-    static let historyWatchingColor = UIColor(red: 0.361, green: 0.788, blue: 0.376, alpha: 1.0) // #5CC960
+    static let favoriteHeartColor = UIColor.systemPink
+    static let historyCompleteColor = UIColor.systemBlue
+    static let historyWatchingColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.32, green: 0.87, blue: 0.75, alpha: 1)
+            : UIColor(red: 0.0, green: 0.42, blue: 0.35, alpha: 1)
+    }
 
     private static let ambientColorCache: NSCache<NSString, UIColor> = {
         let c = NSCache<NSString, UIColor>()
@@ -221,6 +225,7 @@ internal enum LibraryHubFormatters {
 
     static func episodeLabel(for item: WatchHistoryItem) -> String {
         let trimmed = item.episode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let number = Int(trimmed), number > 0, number < 10000 { return "第 \(number) 集" }
         return trimmed.isEmpty ? "第 \(item.index + 1) 集" : trimmed
     }
 
@@ -521,18 +526,18 @@ internal enum HubCoverFlowMetrics {
         let wideStage = w >= 700
         let cardW: CGFloat
         if w < 330 {
-            cardW = 148
+            cardW = 136
         } else if w < 410 {
-            cardW = 166
+            cardW = 146
         } else if w < 560 {
-            cardW = 178
+            cardW = 156
         } else if w < 920 {
-            cardW = 196
+            cardW = 178
         } else {
-            cardW = 212
+            cardW = 196
         }
         let cardH = (cardW * 1.42).rounded()
-        let reflH: CGFloat = wideStage ? 46 : 40
+        let reflH: CGFloat = wideStage ? 24 : 18
         return (cardW, cardH, reflH, wideStage)
     }
 
@@ -542,7 +547,7 @@ internal enum HubCoverFlowMetrics {
         }
         let dims = cardDimensions(forWidth: width)
         let carouselH = dims.cardH + 5 + dims.reflH + 10
-        let readoutBase: CGFloat = isHistory ? 196 : 154
+        let readoutBase: CGFloat = isHistory ? 216 : 174
         return carouselH + readoutBase
     }
 
@@ -553,7 +558,7 @@ internal enum HubCoverFlowMetrics {
         reduceMotion: Bool
     ) -> HubCoverFlowCardPose {
         let absD = abs(delta)
-        let sideStep = cardW * (wideStage ? 0.72 : 0.63)
+        let sideStep = cardW * (wideStage ? 0.79 : 0.76)
         let compress = 1.0 - (wideStage ? 0.08 : 0.12) * min(1.0, absD)
         let tx = delta * sideStep * compress
         let ty: CGFloat = reduceMotion ? 0 : (min(2.0, absD) * 7.0)
@@ -564,7 +569,7 @@ internal enum HubCoverFlowMetrics {
         let rawRotDeg = -delta * (wideStage ? 11.5 : 13.5)
         let clampedRotDeg = reduceMotion ? 0 : min(max(rawRotDeg, -maxRotDeg), maxRotDeg)
         let rotRad = clampedRotDeg * .pi / 180.0
-        let dimVeilAlpha = min(0.58, absD * (wideStage ? 0.28 : 0.38))
+        let dimVeilAlpha = min(0.58, absD * (wideStage ? 0.20 : 0.24))
         let reflAlpha = max(0.0, 1.0 - absD * (wideStage ? 0.72 : 0.88))
         let fadeThreshold: CGFloat = wideStage ? 2.15 : 1.35
         let cardAlpha = min(max(1.0 - max(0.0, absD - fadeThreshold) * 0.95, 0.0), 1.0)
@@ -592,7 +597,13 @@ internal enum HubCoverFlowMetrics {
             let projected = scrollPage - velocityX / 2400.0
             target = Int(projected.rounded())
         }
-        return min(max(target, 0), itemCount - 1)
+        return galleryIndex(target, count: itemCount)
+    }
+
+    /// Wrap galleries with at least three distinct posters. Keep the short lists bounded.
+    static func galleryIndex(_ page: Int, count: Int) -> Int {
+        guard count >= 3 else { return max(0, min(page, count - 1)) }
+        return ((page % count) + count) % count
     }
 }
 
@@ -1002,7 +1013,12 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
             setScrollPageImmediate(CGFloat(clamped))
             return
         }
-        startSnapAnimation(to: CGFloat(clamped), initialVelocity: initialVelocity)
+        var target = CGFloat(clamped)
+        if entries.count >= 3 {
+            let count = CGFloat(entries.count)
+            target += ((scrollPage - target) / count).rounded() * count
+        }
+        startSnapAnimation(to: target, initialVelocity: initialVelocity)
     }
 
     func focusedZoomSourceView() -> UIView? {
@@ -1044,9 +1060,9 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
             let dx = pan.translation(in: self).x
             var rawPage = panStartPage - dx / dragUnit
             let maxPage = CGFloat(max(0, entries.count - 1))
-            if rawPage < 0 {
+            if entries.count < 3 && rawPage < 0 {
                 rawPage *= 0.42
-            } else if rawPage > maxPage {
+            } else if entries.count < 3 && rawPage > maxPage {
                 rawPage = maxPage + (rawPage - maxPage) * 0.42
             }
             updateScrollPage(rawPage, emitHapticOnCross: true)
@@ -1076,7 +1092,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
         for slot in visibleSlots {
             let localPt = slot.cardContainer.convert(loc, from: self)
-            if slot.cardContainer.bounds.contains(localPt) {
+            if slot.cardContainer.alpha > 0.1, slot.cardContainer.bounds.contains(localPt) {
                 MarcoHaptics.selection()
                 if slot.boundIndex == focusedIndex {
                     onActivateFocusedItem?(focusedIndex, slot.cardContainer)
@@ -1091,14 +1107,14 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
     // MARK: - 120Hz Critically-Damped Spring & Zero-Allocation Slot Hot Path
 
     private func setScrollPageImmediate(_ page: CGFloat) {
-        let maxPage = CGFloat(max(0, entries.count - 1))
-        updateScrollPage(min(max(page, 0), maxPage), emitHapticOnCross: false)
+        let index = HubCoverFlowMetrics.galleryIndex(Int(page.rounded()), count: entries.count)
+        updateScrollPage(CGFloat(index), emitHapticOnCross: false)
     }
 
     private func updateScrollPage(_ page: CGFloat, emitHapticOnCross: Bool) {
         scrollPage = page
         if !entries.isEmpty {
-            let nextFocus = min(max(Int(page.rounded()), 0), entries.count - 1)
+            let nextFocus = HubCoverFlowMetrics.galleryIndex(Int(page.rounded()), count: entries.count)
             if nextFocus != focusedIndex {
                 focusedIndex = nextFocus
                 if emitHapticOnCross {
@@ -1223,10 +1239,10 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
 
         let dims = HubCoverFlowMetrics.cardDimensions(forWidth: stageW)
         let slotTotalH = dims.cardH + 5 + dims.reflH
-        let centerIdx = min(max(Int(scrollPage.rounded()), 0), entries.count - 1)
+        let centerIdx = focusedIndex
         let radius = dims.wideStage ? 3 : 2
-        let minIdx = max(0, centerIdx - radius)
-        let maxIdx = min(entries.count - 1, centerIdx + radius)
+        let minIdx = entries.count >= 3 ? centerIdx - min(radius, (entries.count - 1) / 2) : 0
+        let maxIdx = entries.count >= 3 ? centerIdx + min(radius, entries.count / 2) : entries.count - 1
 
         let geometryChanged = abs(stageW - cachedStageWidth) > 0.5 || abs(stageH - cachedStageHeight) > 0.5
         let windowChanged = minIdx != cachedWindowMin || maxIdx != cachedWindowMax
@@ -1242,47 +1258,20 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
             cachedWindowMax = maxIdx
             cachedBoundGeneration = entriesGeneration
 
-            var assignedByIndex: [Int: HubCoverFlowSlotView] = [:]
-            assignedByIndex.reserveCapacity(Self.poolSize)
-            var freeSlots: [HubCoverFlowSlotView] = []
-            freeSlots.reserveCapacity(Self.poolSize)
-
-            for slot in slots {
-                let bIdx = slot.boundIndex
-                if bIdx >= minIdx, bIdx <= maxIdx, assignedByIndex[bIdx] == nil {
-                    assignedByIndex[bIdx] = slot
-                } else {
-                    freeSlots.append(slot)
-                }
-            }
-
-            if minIdx <= maxIdx {
-                for idx in minIdx...maxIdx where assignedByIndex[idx] == nil {
-                    guard let slot = freeSlots.popLast() else { break }
-                    assignedByIndex[idx] = slot
-                }
-            }
-
-            for unused in freeSlots {
-                unused.resetSlot()
-            }
-
-            let stageCenter = CGPoint(x: bounds.midX, y: 4.0 + slotTotalH * 0.5)
+            // Rebind only when the focus crosses a poster, retaining the same physical
+            // slots across the first/last seam so decoded artwork never flashes.
+            let indices = (minIdx...maxIdx).map { HubCoverFlowMetrics.galleryIndex($0, count: entries.count) }
+            var free = slots.filter { !indices.contains($0.boundIndex) }
+            let center = CGPoint(x: bounds.midX, y: 4.0 + slotTotalH * 0.5)
             activeSlotPairs.removeAll(keepingCapacity: true)
-            if minIdx <= maxIdx {
-                for idx in minIdx...maxIdx {
-                    guard let slot = assignedByIndex[idx] else { continue }
-                    slot.isHidden = false
-                    slot.applyGeometryIfNeeded(
-                        cardW: dims.cardW,
-                        cardH: dims.cardH,
-                        reflH: dims.reflH,
-                        stageCenter: stageCenter
-                    )
-                    slot.bind(index: idx, entry: entries[idx])
-                    activeSlotPairs.append((idx, slot))
-                }
+            for idx in indices {
+                guard let slot = slots.first(where: { $0.boundIndex == idx }) ?? free.popLast() else { continue }
+                slot.isHidden = false
+                slot.applyGeometryIfNeeded(cardW: dims.cardW, cardH: dims.cardH, reflH: dims.reflH, stageCenter: center)
+                slot.bind(index: idx, entry: entries[idx])
+                activeSlotPairs.append((idx, slot))
             }
+            for slot in free { slot.resetSlot() }
         }
 
         // 120Hz zero-allocation transform & visibility hot path.
@@ -1291,7 +1280,11 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
         let wideStage = dims.wideStage
         for pair in activeSlotPairs {
             let slot = pair.slot
-            let delta = CGFloat(pair.index) - scrollPage
+            var delta = CGFloat(pair.index) - scrollPage
+            if entries.count >= 3 {
+                let count = CGFloat(entries.count)
+                delta -= (delta / count).rounded() * count
+            }
             let pose = HubCoverFlowMetrics.computePose(
                 delta: delta,
                 cardW: cardW,
@@ -1312,8 +1305,12 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
             slot.layer.zPosition = pose.zPosition
 
             // Apply alpha on leaf card & reflection separately (allowsGroupOpacity = false) -> zero group-opacity FBO!
-            slot.cardContainer.alpha = pose.cardAlpha
-            slot.cardContainer.layer.shadowOpacity = Float(0.34 * pose.cardAlpha)
+            // Fade the farthest cover before its circular offset changes sign.
+            // This avoids a visible jump across the stage with only 3–5 titles.
+            let edgeFade: CGFloat = entries.count < 3 ? 1 : min(1, max(0, (CGFloat(entries.count) * 0.5 - abs(delta)) / 0.45))
+            let cardAlpha = pose.cardAlpha * edgeFade
+            slot.cardContainer.alpha = cardAlpha
+            slot.cardContainer.layer.shadowOpacity = Float(0.17 * cardAlpha)
 
             let hideVeil = pose.dimVeilAlpha <= 0.002
             if slot.dimVeilView.isHidden != hideVeil {
@@ -1323,7 +1320,7 @@ internal final class HubCoverFlowCarouselView: UIView, UIGestureRecognizerDelega
                 slot.dimVeilView.alpha = pose.dimVeilAlpha
             }
 
-            let effectiveReflAlpha = pose.reflectionAlpha * pose.cardAlpha
+            let effectiveReflAlpha = pose.reflectionAlpha * cardAlpha
             let hideRefl = effectiveReflAlpha <= 0.004
             if slot.reflectionContainer.isHidden != hideRefl {
                 slot.reflectionContainer.isHidden = hideRefl
@@ -1362,9 +1359,7 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
     private let primaryCtaButton = UIButton(type: .system)
     private let secondaryCircleButton = UIButton(type: .system)
 
-    private let pageDotsStack = UIStackView()
-    private var dotButtons: [UIButton] = []
-    private var dotWidthConstraints: [NSLayoutConstraint] = []
+    private let pageControl = UIPageControl()
 
     // Empty state card inside the gallery stage (matches Android Mobile empty gallery card)
     private let emptyCard = UIView()
@@ -1484,7 +1479,7 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
 
         actionRow.translatesAutoresizingMaskIntoConstraints = false
         primaryCtaButton.translatesAutoresizingMaskIntoConstraints = false
-        primaryCtaButton.applyContinuousCorners(23)
+        primaryCtaButton.layer.cornerRadius = 23
         primaryCtaButton.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .bold)
         primaryCtaButton.accessibilityIdentifier = "marco.library.hub_gallery_primary_cta"
         primaryCtaButton.addTarget(self, action: #selector(handlePrimaryTap), for: .touchUpInside)
@@ -1492,8 +1487,7 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
 
         secondaryCircleButton.translatesAutoresizingMaskIntoConstraints = false
         secondaryCircleButton.backgroundColor = MarcoColors.cardSurface
-        secondaryCircleButton.applyContinuousCorners(23)
-        secondaryCircleButton.applyHairlineBorder()
+        secondaryCircleButton.layer.cornerRadius = 23
         secondaryCircleButton.accessibilityIdentifier = "marco.library.hub_gallery_secondary_cta"
         secondaryCircleButton.addTarget(self, action: #selector(handleSecondaryTap), for: .touchUpInside)
         actionRow.addSubview(secondaryCircleButton)
@@ -1513,25 +1507,13 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
         readoutStack.addArrangedSubview(actionRow)
         readoutStack.setCustomSpacing(10, after: actionRow)
 
-        pageDotsStack.axis = .horizontal
-        pageDotsStack.alignment = .center
-        pageDotsStack.spacing = 6
-        for idx in 0..<7 {
-            let dot = UIButton(type: .custom)
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.tag = idx
-            dot.applyContinuousCorners(2.75)
-            dot.addTarget(self, action: #selector(handleDotTapped(_:)), for: .touchUpInside)
-            let wConstraint = dot.widthAnchor.constraint(equalToConstant: 5.5)
-            NSLayoutConstraint.activate([
-                wConstraint,
-                dot.heightAnchor.constraint(equalToConstant: 5.5),
-            ])
-            dotButtons.append(dot)
-            dotWidthConstraints.append(wConstraint)
-            pageDotsStack.addArrangedSubview(dot)
-        }
-        readoutStack.addArrangedSubview(pageDotsStack)
+        pageControl.hidesForSinglePage = true
+        pageControl.currentPageIndicatorTintColor = MarcoColors.accentTint
+        pageControl.pageIndicatorTintColor = .tertiaryLabel
+        pageControl.addTarget(self, action: #selector(handlePageChanged), for: .valueChanged)
+        readoutStack.addArrangedSubview(pageControl)
+        pageControl.widthAnchor.constraint(lessThanOrEqualTo: readoutStack.widthAnchor).isActive = true
+        pageControl.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
         setupEmptyCard()
 
@@ -1635,22 +1617,28 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             updatePrimaryButtonPalette()
             emptyCard.applyHairlineBorder()
-            secondaryCircleButton.applyHairlineBorder()
             updatePageDots(activeIndex: carouselView.focusedIndex, totalCount: entries.count)
         }
     }
 
     private func updatePrimaryButtonPalette() {
-        let isDark = traitCollection.userInterfaceStyle != .light
-        if isDark {
-            primaryCtaButton.backgroundColor = UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)
-            primaryCtaButton.tintColor = UIColor(red: 0.039, green: 0.047, blue: 0.063, alpha: 1.0)
-            primaryCtaButton.setTitleColor(UIColor(red: 0.039, green: 0.047, blue: 0.063, alpha: 1.0), for: .normal)
-        } else {
-            primaryCtaButton.backgroundColor = MarcoColors.accentTint
-            primaryCtaButton.tintColor = .white
-            primaryCtaButton.setTitleColor(.white, for: .normal)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            if primaryCtaButton.configuration == nil {
+                var primary = UIButton.Configuration.prominentGlass()
+                primary.baseBackgroundColor = MarcoColors.accentTint
+                primary.baseForegroundColor = .white
+                primary.imagePadding = 6
+                primaryCtaButton.configuration = primary
+                secondaryCircleButton.backgroundColor = .clear
+                secondaryCircleButton.configuration = .glass()
+            }
+            return
         }
+        #endif
+        primaryCtaButton.backgroundColor = MarcoColors.accentTint
+        primaryCtaButton.tintColor = .white
+        primaryCtaButton.setTitleColor(.white, for: .normal)
     }
 
     private func layoutProgressFill() {
@@ -1684,8 +1672,8 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
             )
             emptyTitleLabel.text = isFavorites ? "暂无收藏作品" : "暂无播放历史"
             emptySubtitleLabel.text = isFavorites
-                ? "遇到喜欢的作品点亮爱心，将以 3D 倒影画廊与专属明信片呈现"
-                : "观看过的影片将以 3D 倒影画廊呈现在此，随时一键续播"
+                ? "在影片详情页点亮爱心，就能在这里找到它"
+                : "播放过的影片会出现在这里，方便下次接着看"
             carouselView.configure(entries: [], preferredIndex: nil)
             onFocusedEntryChanged?(0, UIColor(red: 0.11, green: 0.16, blue: 0.26, alpha: 1.0))
             return
@@ -1743,7 +1731,7 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
 
                 if lastPrimaryTitle != entry.primaryButtonTitle {
                     lastPrimaryTitle = entry.primaryButtonTitle
-                    let playImg = MarcoSymbols.image("play.fill", pointSize: 13, weight: .bold)
+                    let playImg = MarcoSymbols.image(entry.isFavorite ? "info.circle" : "play.fill", pointSize: 13, weight: .bold)
                     primaryCtaButton.setImage(playImg, for: .normal)
                     primaryCtaButton.setTitle("  \(entry.primaryButtonTitle)", for: .normal)
                 }
@@ -1792,33 +1780,8 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
     }
 
     private func updatePageDots(activeIndex: Int, totalCount: Int) {
-        let hideDots = totalCount <= 1
-        if pageDotsStack.isHidden != hideDots {
-            pageDotsStack.isHidden = hideDots
-        }
-        guard !hideDots else { return }
-        let visibleCount = min(7, totalCount)
-        let windowStart = min(max(0, activeIndex - visibleCount / 2), max(0, totalCount - visibleCount))
-        let isDark = traitCollection.userInterfaceStyle != .light
-        let activeColor = isDark ? UIColor.white : MarcoColors.accentTint
-        let inactiveColor = isDark ? UIColor.white.withAlphaComponent(0.24) : MarcoColors.tertiaryText.withAlphaComponent(0.35)
-
-        for slot in 0..<7 {
-            let btn = dotButtons[slot]
-            if slot < visibleCount {
-                let itemIdx = windowStart + slot
-                let isActive = (itemIdx == activeIndex)
-                if btn.isHidden { btn.isHidden = false }
-                btn.tag = itemIdx
-                btn.backgroundColor = isActive ? activeColor : inactiveColor
-                let targetWidth: CGFloat = isActive ? 22 : 5.5
-                if abs(dotWidthConstraints[slot].constant - targetWidth) > 0.1 {
-                    dotWidthConstraints[slot].constant = targetWidth
-                }
-            } else if !btn.isHidden {
-                btn.isHidden = true
-            }
-        }
+        if pageControl.numberOfPages != totalCount { pageControl.numberOfPages = totalCount }
+        pageControl.currentPage = activeIndex
     }
 
     @objc private func handlePrimaryTap() {
@@ -1833,9 +1796,9 @@ internal final class HubCoverFlowStageCell: UICollectionViewCell {
         onSecondaryAction?(carouselView.focusedIndex)
     }
 
-    @objc private func handleDotTapped(_ sender: UIButton) {
+    @objc private func handlePageChanged() {
         MarcoHaptics.selection()
-        carouselView.animateToIndex(sender.tag, animated: true)
+        carouselView.animateToIndex(pageControl.currentPage, animated: true)
     }
 }
 
@@ -1847,9 +1810,7 @@ internal final class HubCollectionHeaderView: UICollectionReusableView {
 
     private let titleLabel = UILabel()
     private let countLabel = UILabel()
-    private let switcherCapsule = UIView()
-    private let switcherStack = UIStackView()
-    private var modeButtons: [LibraryCollectionLayoutMode: UIButton] = [:]
+    private let layoutButton = UIButton(type: .system)
     private var activeMode: LibraryCollectionLayoutMode = .cards
 
     var onSelectLayoutMode: ((LibraryCollectionLayoutMode) -> Void)?
@@ -1881,58 +1842,26 @@ internal final class HubCollectionHeaderView: UICollectionReusableView {
         countLabel.textColor = MarcoColors.secondaryText
         leftStack.addArrangedSubview(countLabel)
 
-        switcherCapsule.translatesAutoresizingMaskIntoConstraints = false
-        switcherCapsule.backgroundColor = MarcoColors.cardSurface
-        switcherCapsule.applyContinuousCorners(17)
-        switcherCapsule.applyHairlineBorder()
-        switcherCapsule.accessibilityIdentifier = "marco.library.hub_layout_switcher"
-        addSubview(switcherCapsule)
-
-        switcherStack.translatesAutoresizingMaskIntoConstraints = false
-        switcherStack.axis = .horizontal
-        switcherStack.spacing = 2
-        switcherStack.alignment = .center
-        switcherCapsule.addSubview(switcherStack)
-
-        for mode in LibraryCollectionLayoutMode.switcherOrder {
-            let btn = UIButton(type: .system)
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            btn.tag = mode.rawValue
-            btn.applyContinuousCorners(14)
-            btn.accessibilityLabel = mode.accessibilityTitle
-            btn.accessibilityIdentifier = "marco.library.hub_layout_mode_\(mode.rawValue)"
-            btn.addTarget(self, action: #selector(handleModeTap(_:)), for: .touchUpInside)
-            NSLayoutConstraint.activate([
-                btn.widthAnchor.constraint(equalToConstant: 34),
-                btn.heightAnchor.constraint(equalToConstant: 28),
-            ])
-            modeButtons[mode] = btn
-            switcherStack.addArrangedSubview(btn)
+        layoutButton.translatesAutoresizingMaskIntoConstraints = false
+        layoutButton.accessibilityIdentifier = "marco.library.hub_layout_switcher"
+        layoutButton.showsMenuAsPrimaryAction = true
+        layoutButton.tintColor = .label
+        layoutButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            layoutButton.configuration = .glass()
         }
-
+        #endif
+        addSubview(layoutButton)
         NSLayoutConstraint.activate([
             leftStack.leadingAnchor.constraint(equalTo: leadingAnchor),
             leftStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: switcherCapsule.leadingAnchor, constant: -10),
-
-            switcherCapsule.trailingAnchor.constraint(equalTo: trailingAnchor),
-            switcherCapsule.centerYAnchor.constraint(equalTo: centerYAnchor),
-            switcherCapsule.heightAnchor.constraint(equalToConstant: 34),
-
-            switcherStack.leadingAnchor.constraint(equalTo: switcherCapsule.leadingAnchor, constant: 3),
-            switcherStack.trailingAnchor.constraint(equalTo: switcherCapsule.trailingAnchor, constant: -3),
-            switcherStack.centerYAnchor.constraint(equalTo: switcherCapsule.centerYAnchor),
+            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: layoutButton.leadingAnchor, constant: -10),
+            layoutButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            layoutButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+            layoutButton.heightAnchor.constraint(equalToConstant: 44),
+            layoutButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
         ])
-
-        refreshModeButtonStyles()
-    }
-
-    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            switcherCapsule.applyHairlineBorder()
-            refreshModeButtonStyles()
-        }
     }
 
     func configure(title: String, count: Int, emptyHint: String, layoutMode: LibraryCollectionLayoutMode) {
@@ -1943,34 +1872,20 @@ internal final class HubCollectionHeaderView: UICollectionReusableView {
     }
 
     private func refreshModeButtonStyles() {
-        let isDark = traitCollection.userInterfaceStyle != .light
-        let selectedBg = isDark
-            ? UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)
-            : MarcoColors.accentTint
-        let selectedFg = isDark
-            ? UIColor(red: 0.039, green: 0.047, blue: 0.063, alpha: 1.0)
-            : UIColor.white
-        let normalFg = MarcoColors.secondaryText
-
-        for mode in LibraryCollectionLayoutMode.switcherOrder {
-            guard let btn = modeButtons[mode] else { continue }
-            let isSelected = (mode == activeMode)
-            btn.backgroundColor = isSelected ? selectedBg : .clear
-            let fg = isSelected ? selectedFg : normalFg
-            btn.tintColor = fg
-            btn.setImage(
-                MarcoSymbols.image(mode.symbolName, pointSize: 13.5, weight: isSelected ? .bold : .medium, hierarchicalColor: fg),
-                for: .normal
-            )
+        layoutButton.setImage(UIImage(systemName: activeMode.symbolName), for: .normal)
+        layoutButton.setTitle("  \(activeMode.accessibilityTitle)", for: .normal)
+        layoutButton.accessibilityLabel = "布局，\(activeMode.accessibilityTitle)"
+        let actions = LibraryCollectionLayoutMode.switcherOrder.map { mode in
+            UIAction(title: mode.accessibilityTitle, image: UIImage(systemName: mode.symbolName),
+                     state: mode == activeMode ? .on : .off) { [weak self] _ in
+                guard let self = self, self.activeMode != mode else { return }
+                self.activeMode = mode
+                MarcoHaptics.selection()
+                self.refreshModeButtonStyles()
+                self.onSelectLayoutMode?(mode)
+            }
         }
-    }
-
-    @objc private func handleModeTap(_ sender: UIButton) {
-        guard let next = LibraryCollectionLayoutMode(rawValue: sender.tag), next != activeMode else { return }
-        activeMode = next
-        MarcoHaptics.selection()
-        refreshModeButtonStyles()
-        onSelectLayoutMode?(next)
+        layoutButton.menu = UIMenu(title: "显示方式", children: actions)
     }
 }
 
@@ -2492,8 +2407,6 @@ internal final class HubDetailRowCell: UICollectionViewCell {
 // MARK: - Mode 1 (Stack): History Card Face & Pinchable Wallet Card Stack Cell
 
 internal final class HubStackHistoryCardView: UIView {
-    private let backdropImageView = UIImageView()
-    private let darkOverlayView = UIView()
     private let thumbImageView = UIImageView()
     private let statusPill = UILabel()
     private let titleLabel = UILabel()
@@ -2534,20 +2447,9 @@ internal final class HubStackHistoryCardView: UIView {
         isPrivate: Bool,
         initialImage: UIImage?
     ) {
-        backgroundColor = UIColor(red: 0.082, green: 0.094, blue: 0.129, alpha: 1.0)
+        backgroundColor = .secondarySystemGroupedBackground
         applyContinuousCorners(20)
-        layer.borderWidth = 0.9
-        layer.borderColor = UIColor.white.withAlphaComponent(0.18).cgColor
-
-        backdropImageView.translatesAutoresizingMaskIntoConstraints = false
-        backdropImageView.contentMode = .scaleAspectFill
-        backdropImageView.clipsToBounds = true
-        backdropImageView.alpha = 0.34
-        addSubview(backdropImageView)
-
-        darkOverlayView.translatesAutoresizingMaskIntoConstraints = false
-        darkOverlayView.backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 0.72)
-        addSubview(darkOverlayView)
+        applyHairlineBorder()
 
         thumbImageView.translatesAutoresizingMaskIntoConstraints = false
         thumbImageView.contentMode = .scaleAspectFill
@@ -2566,7 +2468,7 @@ internal final class HubStackHistoryCardView: UIView {
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = UIFont.systemFont(ofSize: 16.5, weight: .heavy)
-        titleLabel.textColor = .white
+        titleLabel.textColor = .label
         titleLabel.numberOfLines = 2
         titleLabel.text = item.title
         addSubview(titleLabel)
@@ -2574,13 +2476,13 @@ internal final class HubStackHistoryCardView: UIView {
         let ep = LibraryHubFormatters.episodeLabel(for: item)
         metaLabel.translatesAutoresizingMaskIntoConstraints = false
         metaLabel.font = UIFont.systemFont(ofSize: 12.2, weight: .medium)
-        metaLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+        metaLabel.textColor = .secondaryLabel
         metaLabel.numberOfLines = 1
         metaLabel.text = siteName.isEmpty ? ep : "\(ep)  ·  \(siteName)"
         addSubview(metaLabel)
 
         progressTrack.translatesAutoresizingMaskIntoConstraints = false
-        progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.20)
+        progressTrack.backgroundColor = .tertiarySystemFill
         progressTrack.applyContinuousCorners(2.5)
         addSubview(progressTrack)
 
@@ -2595,21 +2497,11 @@ internal final class HubStackHistoryCardView: UIView {
 
         summaryLabel.translatesAutoresizingMaskIntoConstraints = false
         summaryLabel.font = MarcoTypography.monospacedDigits(size: 11.2, weight: .semibold, textStyle: .caption2)
-        summaryLabel.textColor = UIColor.white.withAlphaComponent(0.66)
+        summaryLabel.textColor = .secondaryLabel
         summaryLabel.text = "\(LibraryHubFormatters.progressSummary(for: item))  ·  \(LibraryHubFormatters.relativeTimeAgo(item.updated))"
         addSubview(summaryLabel)
 
         NSLayoutConstraint.activate([
-            backdropImageView.topAnchor.constraint(equalTo: topAnchor),
-            backdropImageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            backdropImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            backdropImageView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            darkOverlayView.topAnchor.constraint(equalTo: topAnchor),
-            darkOverlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            darkOverlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            darkOverlayView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
             thumbImageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
             thumbImageView.topAnchor.constraint(equalTo: topAnchor, constant: 16),
             thumbImageView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
@@ -2651,7 +2543,6 @@ internal final class HubStackHistoryCardView: UIView {
             aspectRatio: 2.0 / 3.0,
             includeText: false
         )
-        backdropImageView.image = initial
         thumbImageView.image = initial
 
         guard cached == nil, (!item.poster.isEmpty || !item.title.isEmpty) else { return }
@@ -2663,7 +2554,6 @@ internal final class HubStackHistoryCardView: UIView {
             maxPixelDimension: 540
         ) { [weak self] img in
             guard let self = self, let img = img else { return }
-            self.backdropImageView.image = img
             self.thumbImageView.image = img
         }
         tokenBag.set(token)
@@ -2733,7 +2623,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
         accessibilityIdentifier = "marco.library.hub_pinch_stack"
 
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        hintLabel.text = "轻点卡片拉起品鉴  ·  双指捏合可调间距（已记忆）"
+        hintLabel.text = "轻点查看  ·  双指捏合调整间距"
         hintLabel.font = UIFont.systemFont(ofSize: 12, weight: .medium)
         hintLabel.textColor = MarcoColors.secondaryText
         hintLabel.textAlignment = .center
@@ -2874,7 +2764,7 @@ internal final class HubPinchableCardStackCell: UICollectionViewCell {
         ctrl.tag = index
         ctrl.backgroundColor = .clear
         ctrl.layer.shadowColor = UIColor.black.cgColor
-        ctrl.layer.shadowOpacity = 0.34
+        ctrl.layer.shadowOpacity = 0.14
         ctrl.layer.shadowRadius = 16
         ctrl.layer.shadowOffset = CGSize(width: 0, height: -3)
         ctrl.addTarget(self, action: #selector(handleCardTap(_:)), for: .touchUpInside)
@@ -3173,18 +3063,19 @@ internal final class HubInPlaceLiftedCardOverlayView: UIView, UIGestureRecognize
         cardView.setNeedsLayout()
         cardView.layoutIfNeeded()
 
-        closeButton.backgroundColor = UIColor(white: 0.08, alpha: 0.68)
-        closeButton.tintColor = .white
-        closeButton.setImage(
-            MarcoSymbols.image("xmark", pointSize: 12, weight: .bold, hierarchicalColor: .white),
-            for: .normal
-        )
-        closeButton.applyContinuousCorners(15)
-        closeButton.layer.borderWidth = 0.7
-        closeButton.layer.borderColor = UIColor.white.withAlphaComponent(0.26).cgColor
+        closeButton.backgroundColor = .secondarySystemGroupedBackground
+        closeButton.tintColor = .label
+        closeButton.setImage(UIImage(systemName: "xmark"), for: .normal)
+        closeButton.layer.cornerRadius = 22
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            closeButton.backgroundColor = .clear
+            closeButton.configuration = .glass()
+        }
+        #endif
         closeButton.accessibilityLabel = "放回卡片"
         closeButton.accessibilityIdentifier = "marco.library.hub_lifted_close_btn"
-        closeButton.frame = CGRect(x: cardBounds.width - 40, y: 10, width: 30, height: 30)
+        closeButton.frame = CGRect(x: cardBounds.width - 50, y: 6, width: 44, height: 44)
         closeButton.alpha = 0
         closeButton.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
         closeButton.addTarget(self, action: #selector(handleCloseTap), for: .touchUpInside)

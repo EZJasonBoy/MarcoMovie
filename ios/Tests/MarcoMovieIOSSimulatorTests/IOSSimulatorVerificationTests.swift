@@ -1660,6 +1660,28 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "iPhone Library inline title must not clip above safeAreaInsets.top (minY=\(libTitleFrame.minY), safeTop=\(safeTop))"
             )
 
+            // Hit-test through the window, including root-tab overlays above the nav stack.
+            func assertBackIsReachable(_ nav: UINavigationController) throws {
+                window.layoutIfNeeded()
+                let bar = nav.navigationBar
+                XCTAssertFalse(nav.isNavigationBarHidden)
+                XCTAssertNotNil(bar.backItem)
+                let point = bar.convert(CGPoint(x: 36, y: bar.bounds.midY), to: window)
+                let hit = try XCTUnwrap(window.hitTest(point, with: nil))
+                XCTAssertTrue(hit !== bar && hit.isDescendant(of: bar), "Root chrome intercepted Back: \(hit)")
+                XCTAssertFalse(coordinator.editorialTopBarViewForTesting?.isUserInteractionEnabled == true)
+            }
+            let libraryNav = try XCTUnwrap(libraryVC.navigationController)
+            let report = ViewingYearViewController(store: AppStateStore.shared, initialGranularity: .month)
+            libraryNav.pushViewController(report, animated: true)
+            await settle(seconds: 0.65)
+            try assertBackIsReachable(libraryNav)
+            XCTAssertEqual(report.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "marco.viewing.period")
+            XCTAssertTrue(libraryNav.popViewController(animated: false) === report)
+            await settle(seconds: 0.25)
+            XCTAssertTrue(libraryNav.topViewController === libraryVC)
+            XCTAssertTrue(libraryNav.isNavigationBarHidden)
+
             // Settings
             coordinator.presentDemoScreen("settings")
             await settle(seconds: 0.55)
@@ -1706,8 +1728,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 true,
                 "Pushed Settings secondary page must keep interactivePopGestureRecognizer enabled"
             )
-            settingsNav.popToRootViewController(animated: false)
+            try assertBackIsReachable(settingsNav)
+            XCTAssertTrue(settingsNav.popViewController(animated: false) === appearanceVC)
+            let playback = PlaybackSettingsViewController(store: AppStateStore.shared)
+            settingsNav.pushViewController(playback, animated: true)
+            await settle(seconds: 0.65)
+            try assertBackIsReachable(settingsNav)
+            XCTAssertTrue(settingsNav.popViewController(animated: false) === playback)
             await settle(seconds: 0.25)
+            XCTAssertTrue(settingsNav.topViewController === settingsVC)
+            XCTAssertTrue(settingsNav.isNavigationBarHidden)
         }
 
         // 4. Studio Gallery 3D Ribbon Helix (StudioRibbonHelixViewController)
@@ -11054,12 +11084,25 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.layoutIfNeeded()
         reportVC.tableView.layoutIfNeeded()
         XCTAssertEqual(reportVC.tableView.numberOfSections, 5)
-        if let heroCell = reportVC.tableView.cellForRow(at: IndexPath(row: 0, section: 0)) {
-            heroCell.layoutIfNeeded()
-            if let periodSeg = findView(accessibilityIdentifier: "marco.glass_segment.0", in: heroCell)?.superview?.superview {
-                XCTAssertEqual(periodSeg.bounds.height, 38.0, accuracy: 1.5)
-            }
+        let heroCell = try XCTUnwrap(reportVC.tableView.cellForRow(at: IndexPath(row: 0, section: 0)))
+        heroCell.layoutIfNeeded()
+        let segments = try XCTUnwrap(findView(accessibilityIdentifier: "marco.viewing.segments", in: heroCell) as? UISegmentedControl)
+        let periodBar = try XCTUnwrap(segments.superview)
+        XCTAssertEqual(periodBar.bounds.height, 38, accuracy: 1.5)
+        XCTAssertEqual(segments.numberOfSegments, 4)
+        let surface = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
+        surface.frame = CGRect(x: 20, y: 20, width: 100, height: 44)
+        reportVC.view.addSubview(surface)
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            reportNav.overrideUserInterfaceStyle = style
+            await settle(seconds: 0.12)
+            XCTAssertEqual(surface.contentView.traitCollection.userInterfaceStyle, style)
+            XCTAssertEqual(segments.traitCollection.userInterfaceStyle, style)
         }
+        surface.removeFromSuperview()
+        XCTAssertEqual(HubCoverFlowMetrics.galleryIndex(-1, count: 33), 32)
+        XCTAssertEqual(HubCoverFlowMetrics.galleryIndex(33, count: 33), 0)
+        XCTAssertEqual(HubCoverFlowMetrics.galleryIndex(-1, count: 2), 0)
     }
 
     @MainActor

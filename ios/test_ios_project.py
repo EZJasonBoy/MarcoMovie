@@ -2987,22 +2987,26 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("BookCoverArtworkFilter", poster_src)
 
-        # 3. Smoked Liquid Glass & fixed dark cinema polarity
+        # 3. Adaptive Liquid Glass. Dark polarity is scoped to immersive backdrops.
         glass_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "AdaptiveGlassView.swift"
         ).read_text(encoding="utf-8")
         for token in (
-            "UIGlassEffect(style: .clear)",
-            "smokedTintColor",
-            ".systemUltraThinMaterialDark",
-            "overrideUserInterfaceStyle = .dark",
+            "UIGlassEffect(style: .regular)",
+            "UIAccessibility.isReduceTransparencyEnabled",
+            ".systemThinMaterial",
+            "overDark ? .dark : .unspecified",
         ):
-            self.assertIn(token, glass_src, f"AdaptiveGlassView.swift missing V21 smoked glass token {token}")
+            self.assertIn(token, glass_src, f"AdaptiveGlassView.swift missing adaptive material {token}")
+        self.assertNotIn("overrideUserInterfaceStyle = .dark", glass_src)
+        self.assertNotIn("smokedTintColor", glass_src)
 
         tokens_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDesignTokens.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn("MarcoGlassSurfaceView.smokedTintColor", tokens_src)
+        self.assertNotIn("MarcoGlassSurfaceView.smokedTintColor", tokens_src)
+        self.assertIn("tone == .onDarkBackdrop ? .dark : .unspecified", tokens_src)
+        self.assertIn("UIButton.Configuration.glass()", tokens_src)
 
         # 4. iPhone Duo native full-pipeline adaptation
         posture_coord_src = (
@@ -4761,7 +4765,9 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "internal enum MarcoInteractivePopCoordinator",
             "MarcoInteractivePopCoordinator.ensureActive(on: navigationController)",
             "return x <= 44.0",
-            "return otherGestureRecognizer is UIPanGestureRecognizer",
+            "guard otherGestureRecognizer is UIPanGestureRecognizer else { return false }",
+            "gesture.delegate = custom.systemDelegate",
+            "if current is UIControl || current is UINavigationBar { return false }",
         ):
             self.assertIn(token, root_nav_src, f"RootNavigationCoordinator.swift missing {token}")
 
@@ -7957,7 +7963,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDesignTokens.swift"
         ).read_text(encoding="utf-8")
         self.assertIn("public static let preferredHeight: CGFloat = 38", tokens_src)
-        self.assertIn("heightAnchor.constraint(equalToConstant: Self.preferredHeight)", tokens_src)
+        self.assertIn("CGSize(width: UIView.noIntrinsicMetric, height: Self.preferredHeight)", tokens_src)
+        self.assertIn("UISegmentedControl(items: titles)", tokens_src)
         self.assertNotIn("heightAnchor.constraint(greaterThanOrEqualToConstant: 38)", tokens_src)
 
         self.assertIn("segmentedHeaderContainer.heightAnchor.constraint(equalToConstant: 44)", library_src)
@@ -8351,12 +8358,14 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
     def test_ios27_liquid_glass_hub_tuck_settings_report_and_home_card_unification_guardrails(self) -> None:
         """Guardrails for floating Hub switcher header, behind-neighbor stack card tuck return, Rex Liquid Glass Settings, iOS 27 multi-chart Viewing Report, and unified Home poster cards."""
-        # 1. RootNavigationCoordinator hides solid UINavigationBar for FavoritesHistoryHubViewController & ViewingYearViewController
+        # 1. Only the gallery uses the floating header. The report uses native Back.
         nav_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
         ).read_text(encoding="utf-8")
         self.assertIn("(viewController is FavoritesHistoryHubViewController)", nav_src)
-        self.assertIn("(viewController is ViewingYearViewController)", nav_src)
+        self.assertNotIn("(viewController is ViewingYearViewController)", nav_src)
+        self.assertIn("bar.isUserInteractionEnabled = !shouldHide", nav_src)
+        self.assertIn("nav?.topViewController === nav?.viewControllers.first", nav_src)
 
         # 2. FavoritesHistoryHubViewController floating Liquid Glass capsule switcher & behind-neighbor tuck return
         lib_src = (
@@ -8408,6 +8417,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "ViewingYearViewController.swift"
         ).read_text(encoding="utf-8")
         for token in (
+            "navigationItem.rightBarButtonItem = periodItem",
+            "periodItem.menu = UIMenu",
             "private final class ViewingHourlyDotTimelineView: UIView",
             "private final class ViewingPeriodBarChart: UIControl",
             "private final class ViewingGenreDonutChartView: UIView",

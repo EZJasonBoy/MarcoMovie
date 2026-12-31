@@ -91,9 +91,9 @@ public enum MarcoColors {
         dark: UIColor(red: 0.043, green: 0.047, blue: 0.063, alpha: 0.84)
     )
 
-    /// Primary solid CTA fill: deep obsidian in Light Mode, pure Apple TV+ white in Dark Mode.
+    /// Primary solid CTA fill: blue in Light Mode, pure Apple TV+ white in Dark Mode.
     public static let primaryActionFill: UIColor = dynamic(
-        light: UIColor(red: 0.078, green: 0.082, blue: 0.106, alpha: 1.0),
+        light: UIColor(red: 0.0, green: 0.36, blue: 0.79, alpha: 1.0),
         dark: UIColor(red: 0.988, green: 0.988, blue: 0.996, alpha: 1.0)
     )
 
@@ -599,14 +599,12 @@ public final class MarcoThemeManager {
 
 // MARK: - Adaptive Primary & Secondary Glass CTA Buttons
 
-/// Apple TV+ / Infuse primary action button:
-/// Pure solid white (on dark / hero backdrops) or obsidian (on light canvas), with optional iOS 26 `.prominentGlass()`,
-/// iOS 15+ `UIButton.Configuration`, clean iOS 14 fallback, spring press physics, and iPad `UIPointerInteraction`.
+/// Uses UIKit's prominent glass when available, with a solid color fallback.
 public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
     public enum Appearance {
-        /// Adapts cleanly to canvas polarity (obsidian in Light Mode, pure white in Dark Mode).
+        /// Blue on a light canvas and white on a dark canvas.
         case adaptiveSolid
-        /// Pure solid white pill for dark cinema hero overlays (Apple TV+ signature CTA).
+        /// White action over a dark cinema backdrop.
         case heroWhite
         /// Uses native iOS 26 `.prominentGlass()` when available, falling back to `adaptiveSolid`.
         case prominentGlass
@@ -621,7 +619,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
     public init(
         title: String,
         symbolName: String? = nil,
-        appearance: Appearance = .adaptiveSolid,
+        appearance: Appearance = .prominentGlass,
         isPill: Bool = true
     ) {
         self.appearanceStyle = appearance
@@ -649,6 +647,10 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         addInteraction(UIPointerInteraction(delegate: self))
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(rebuildAppearance),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil
+        )
         rebuildAppearance()
     }
 
@@ -679,16 +681,15 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
         updateHeroElevationShadow()
     }
 
+    private var usesNativeGlass: Bool {
+        appearanceStyle != .adaptiveSolid && MarcoGlassSurfaceView.usesNativeGlass26()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
+        if usesNativeGlass { return }
         let cornerRadius: CGFloat
         if pillCornerMode {
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *), appearanceStyle == .prominentGlass {
-                updateHeroElevationShadow()
-                return
-            }
-            #endif
             cornerRadius = bounds.height * 0.5
             layer.cornerRadius = cornerRadius
             layer.cornerCurve = .continuous
@@ -712,7 +713,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
     }
 
     private func updateHeroElevationShadow(cornerRadius: CGFloat? = nil) {
-        guard appearanceStyle == .heroWhite, !isInsideGlassContainer else {
+        guard !usesNativeGlass, appearanceStyle == .heroWhite, !isInsideGlassContainer else {
             if layer.shadowOpacity > 0 {
                 layer.shadowOpacity = 0
                 layer.shadowPath = nil
@@ -734,6 +735,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
 
     public override var isHighlighted: Bool {
         didSet {
+            if usesNativeGlass { return }
             guard !UIAccessibility.isReduceMotionEnabled else {
                 alpha = isHighlighted ? 0.82 : 1.0
                 return
@@ -773,7 +775,7 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
         }
     }
 
-    private func rebuildAppearance() {
+    @objc private func rebuildAppearance() {
         let colors = resolvedColors()
         let symbol = currentSymbolName.flatMap {
             MarcoSymbols.image($0, pointSize: 15, weight: .semibold)
@@ -784,7 +786,8 @@ public final class MarcoPrimaryButton: UIButton, UIPointerInteractionDelegate {
             attrTitle.font = MarcoTypography.bodySemibold
 
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *), appearanceStyle == .prominentGlass {
+            if #available(iOS 26.0, *), usesNativeGlass {
+                updateHeroElevationShadow()
                 var cfg = UIButton.Configuration.prominentGlass()
                 cfg.attributedTitle = attrTitle
                 cfg.titleLineBreakMode = .byTruncatingTail
@@ -894,7 +897,10 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         addInteraction(UIPointerInteraction(delegate: self))
-        ensureFallbackBlurBackdropIfNeeded()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(rebuildAppearance),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil
+        )
         rebuildAppearance()
     }
 
@@ -914,15 +920,15 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             return
         }
         if blurBackdropView == nil {
-            let effectView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-            effectView.overrideUserInterfaceStyle = .dark
-            effectView.backgroundColor = MarcoGlassSurfaceView.fallbackSmokedFillColor
+            let effectView = UIVisualEffectView(effect: nil)
             effectView.isUserInteractionEnabled = false
             effectView.layer.cornerCurve = .continuous
             effectView.clipsToBounds = true
             insertSubview(effectView, at: 0)
             blurBackdropView = effectView
         }
+        blurBackdropView?.effect = MarcoGlassSurfaceView.makeEffect(for: .ultraThin, isInteractive: false)
+        blurBackdropView?.backgroundColor = MarcoGlassSurfaceView.fallbackFill
     }
 
     public func setContent(title: String, symbolName: String? = nil) {
@@ -932,10 +938,8 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
     }
 
     public func setTone(_ newTone: Tone) {
+        guard tone != newTone else { return }
         tone = newTone
-        blurBackdropView?.removeFromSuperview()
-        blurBackdropView = nil
-        ensureFallbackBlurBackdropIfNeeded()
         rebuildAppearance()
     }
 
@@ -968,6 +972,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
 
     public override var isHighlighted: Bool {
         didSet {
+            if usesNativeGlass26 { return }
             guard !UIAccessibility.isReduceMotionEnabled else {
                 alpha = isHighlighted ? 0.78 : 1.0
                 return
@@ -995,13 +1000,11 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
         }
     }
 
-    private func resolvedForeground() -> UIColor {
-        .white
-    }
-
-    private func rebuildAppearance() {
-        overrideUserInterfaceStyle = .dark
-        let foreground = resolvedForeground()
+    @objc private func rebuildAppearance() {
+        let style: UIUserInterfaceStyle = tone == .onDarkBackdrop ? .dark : .unspecified
+        if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
+        ensureFallbackBlurBackdropIfNeeded()
+        let foreground: UIColor = tone == .onDarkBackdrop ? .white : .label
         let symbol = currentSymbolName.flatMap {
             MarcoSymbols.image($0, pointSize: 15, weight: .semibold)
         }
@@ -1023,12 +1026,11 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
                 cfg.image = symbol
                 cfg.imagePadding = isIconOnly ? 0 : 6
                 cfg.baseForegroundColor = foreground
-                cfg.baseBackgroundColor = MarcoGlassSurfaceView.smokedTintColor
                 cfg.cornerStyle = pillCornerMode ? .capsule : .large
                 cfg.contentInsets = isIconOnly
                     ? NSDirectionalEdgeInsets(top: 11, leading: 11, bottom: 11, trailing: 11)
                     : NSDirectionalEdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14)
-                self.backgroundColor = MarcoGlassSurfaceView.nativeGlassContentVeilColor
+                self.backgroundColor = .clear
                 self.configuration = cfg
                 self.cornerConfiguration = pillCornerMode
                     ? .capsule()
@@ -1049,7 +1051,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
                 ? NSDirectionalEdgeInsets(top: 11, leading: 11, bottom: 11, trailing: 11)
                 : NSDirectionalEdgeInsets(top: 11, leading: 14, bottom: 11, trailing: 14)
             self.configuration = cfg
-            applyHairlineBorder(color: MarcoGlassSurfaceView.fallbackHairlineBorderColor)
+            applyHairlineBorder(color: MarcoColors.elevatedHairline)
             invalidateIntrinsicContentSize()
         } else {
             tintColor = foreground
@@ -1069,7 +1071,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
                 imageEdgeInsets = .zero
                 titleEdgeInsets = .zero
             }
-            applyHairlineBorder(color: MarcoGlassSurfaceView.fallbackHairlineBorderColor)
+            applyHairlineBorder(color: MarcoColors.elevatedHairline)
             invalidateIntrinsicContentSize()
         }
     }
@@ -1268,7 +1270,7 @@ public final class MarcoRollingNumberView: UIView {
     }
 }
 
-/// Liquid Glass capsule segmented control with physical spring sliding indicator.
+/// UIKit owns selection, tracking, VoiceOver and the animated segment indicator.
 public final class MarcoGlassSegmentedBar: UIControl {
     public enum TrackStyle: Equatable, Sendable {
         case rounded
@@ -1276,16 +1278,9 @@ public final class MarcoGlassSegmentedBar: UIControl {
     }
 
     public static let preferredHeight: CGFloat = 38
-
-    private let trackStyle: TrackStyle
-    private let glassBackdropView: MarcoGlassSurfaceView?
-    private let trackView = UIView()
-    private let thumbView = UIView()
-    private var segmentButtons: [UIButton] = []
-    private var titles: [String] = []
-    private var counts: [String?] = []
-
-    public private(set) var selectedIndex: Int = 0
+    private let segments: UISegmentedControl
+    private let titles: [String]
+    public var selectedIndex: Int { segments.selectedSegmentIndex }
     public var onSelectionChanged: ((Int) -> Void)?
 
     public override var intrinsicContentSize: CGSize {
@@ -1294,205 +1289,53 @@ public final class MarcoGlassSegmentedBar: UIControl {
 
     public init(titles: [String], trackStyle: TrackStyle = .rounded) {
         self.titles = titles
-        self.trackStyle = trackStyle
-        self.glassBackdropView = (trackStyle == .floatingCapsule)
-            ? MarcoGlassSurfaceView(style: .capsule, cornerRadius: Self.preferredHeight * 0.5, isInteractive: true)
-            : nil
-        self.counts = Array(repeating: nil, count: titles.count)
+        self.segments = UISegmentedControl(items: titles)
         super.init(frame: .zero)
-        setup()
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        segments.accessibilityIdentifier = trackStyle == .floatingCapsule
+            ? "marco.library.segments" : "marco.viewing.segments"
+        if !titles.isEmpty { segments.selectedSegmentIndex = 0 }
+        segments.addTarget(self, action: #selector(selectionChanged), for: .valueChanged)
+        segments.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(segments)
+        NSLayoutConstraint.activate([
+            segments.leadingAnchor.constraint(equalTo: leadingAnchor),
+            segments.trailingAnchor.constraint(equalTo: trailingAnchor),
+            segments.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        setContentHuggingPriority(.required, for: .vertical)
-        setContentCompressionResistancePriority(.required, for: .vertical)
-
-        if let glass = glassBackdropView {
-            glass.translatesAutoresizingMaskIntoConstraints = false
-            glass.isUserInteractionEnabled = false
-            glass.layer.shadowColor = UIColor.black.cgColor
-            glass.layer.shadowOpacity = 0.24
-            glass.layer.shadowRadius = 14
-            glass.layer.shadowOffset = CGSize(width: 0, height: 6)
-            addSubview(glass)
-            NSLayoutConstraint.activate([
-                glass.topAnchor.constraint(equalTo: topAnchor),
-                glass.leadingAnchor.constraint(equalTo: leadingAnchor),
-                glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-                glass.bottomAnchor.constraint(equalTo: bottomAnchor),
-            ])
-        }
-
-        trackView.translatesAutoresizingMaskIntoConstraints = false
-        if trackStyle == .floatingCapsule {
-            trackView.backgroundColor = .clear
-            trackView.applyContinuousCorners(Self.preferredHeight * 0.5)
-        } else {
-            trackView.backgroundColor = MarcoColors.subtleFill
-            trackView.applyContinuousCorners(12)
-            trackView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-        }
-        addSubview(trackView)
-
-        let thumbRadius: CGFloat = (trackStyle == .floatingCapsule) ? ((Self.preferredHeight - 6) * 0.5) : 9.5
-        thumbView.applyContinuousCorners(thumbRadius, clipsToBounds: false)
-        thumbView.layer.shadowColor = UIColor.black.cgColor
-        thumbView.layer.shadowOpacity = trackStyle == .floatingCapsule ? 0.22 : 0.10
-        thumbView.layer.shadowRadius = trackStyle == .floatingCapsule ? 8 : 5
-        thumbView.layer.shadowOffset = CGSize(width: 0, height: 2)
-        applyThumbSurfaceColors()
-        trackView.addSubview(thumbView)
-
-        let fixedHeight = heightAnchor.constraint(equalToConstant: Self.preferredHeight)
-        fixedHeight.priority = UILayoutPriority(999)
-
-        NSLayoutConstraint.activate([
-            trackView.topAnchor.constraint(equalTo: topAnchor),
-            trackView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            trackView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            trackView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            fixedHeight,
-        ])
-
-        rebuildButtons()
-    }
-
-    private func segmentTextColors() -> (active: UIColor, inactive: UIColor) {
-        if trackStyle == .floatingCapsule {
-            let isDark = traitCollection.userInterfaceStyle != .light
-            if isDark {
-                return (.white, UIColor.white.withAlphaComponent(0.66))
-            } else {
-                return (MarcoColors.primaryText, MarcoColors.secondaryText)
-            }
-        }
-        return (MarcoColors.primaryText, MarcoColors.secondaryText)
-    }
-
-    private func applyThumbSurfaceColors() {
-        if trackStyle == .floatingCapsule {
-            let isDark = traitCollection.userInterfaceStyle != .light
-            if isDark {
-                thumbView.backgroundColor = UIColor.white.withAlphaComponent(0.20)
-                thumbView.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.28))
-            } else {
-                thumbView.backgroundColor = UIColor.white.withAlphaComponent(0.88)
-                thumbView.applyHairlineBorder(color: UIColor.black.withAlphaComponent(0.08))
-            }
-        } else {
-            thumbView.backgroundColor = MarcoColors.cardSurface
-            thumbView.applyHairlineBorder(color: MarcoColors.elevatedHairline)
-        }
-    }
-
-    private func rebuildButtons() {
-        for btn in segmentButtons { btn.removeFromSuperview() }
-        segmentButtons.removeAll()
-        let colors = segmentTextColors()
-
-        for (idx, title) in titles.enumerated() {
-            let btn = UIButton(type: .custom)
-            btn.tag = idx
-            btn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: idx == selectedIndex ? .semibold : .medium)
-            btn.setTitle(composedTitle(at: idx, base: title), for: .normal)
-            btn.setTitleColor(idx == selectedIndex ? colors.active : colors.inactive, for: .normal)
-            btn.addTarget(self, action: #selector(handleSegmentTap(_:)), for: .touchUpInside)
-            btn.accessibilityIdentifier = "marco.glass_segment.\(idx)"
-            trackView.addSubview(btn)
-            segmentButtons.append(btn)
-        }
-        setNeedsLayout()
-    }
-
-    private func composedTitle(at index: Int, base: String) -> String {
-        if index < counts.count, let badge = counts[index], !badge.isEmpty {
-            return "\(base) \(badge)"
-        }
-        return base
-    }
+    required init?(coder: NSCoder) { fatalError() }
 
     public func updateBadges(_ badges: [String?]) {
-        counts = badges
-        for (idx, btn) in segmentButtons.enumerated() where idx < titles.count {
-            btn.setTitle(composedTitle(at: idx, base: titles[idx]), for: .normal)
+        for (index, title) in titles.enumerated() {
+            let badge = badges.indices.contains(index) ? badges[index] : nil
+            let label = badge.flatMap { $0.isEmpty ? nil : title + " " + $0 } ?? title
+            if segments.titleForSegment(at: index) != label {
+                segments.setTitle(label, forSegmentAt: index)
+            }
         }
     }
 
     public func setSelectedIndex(_ index: Int, animated: Bool) {
         guard !titles.isEmpty else { return }
-        let clamped = min(max(0, index), titles.count - 1)
-        let changed = clamped != selectedIndex
-        selectedIndex = clamped
-        let colors = segmentTextColors()
-        let applyVisuals = {
-            self.layoutSegmentsAndThumb()
-            for (i, btn) in self.segmentButtons.enumerated() {
-                let active = (i == clamped)
-                btn.setTitleColor(active ? colors.active : colors.inactive, for: .normal)
-                btn.titleLabel?.font = UIFont.systemFont(ofSize: 13.5, weight: active ? .semibold : .medium)
-            }
-        }
-        if animated && changed {
-            MarcoMotion.animateSpring(duration: 0.34, dampingRatio: 0.84, animations: applyVisuals)
-        } else {
-            applyVisuals()
-        }
-    }
-
-    @objc private func handleSegmentTap(_ sender: UIButton) {
-        let next = sender.tag
+        let next = min(max(index, 0), titles.count - 1)
         guard next != selectedIndex else { return }
+        let change = { self.segments.selectedSegmentIndex = next }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            change()
+        } else {
+            UIView.performWithoutAnimation(change)
+        }
+    }
+
+    @objc private func selectionChanged() {
+        guard titles.indices.contains(selectedIndex) else { return }
         MarcoHaptics.selection()
-        setSelectedIndex(next, animated: true)
         sendActions(for: .valueChanged)
-        onSelectionChanged?(next)
-    }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        if let glass = glassBackdropView, bounds.width > 4, bounds.height > 4 {
-            glass.layer.shadowPath = UIBezierPath(
-                roundedRect: bounds,
-                cornerRadius: bounds.height * 0.5
-            ).cgPath
-        }
-        layoutSegmentsAndThumb()
-    }
-
-    private func layoutSegmentsAndThumb() {
-        let bounds = trackView.bounds
-        guard bounds.width > 4, bounds.height > 4, !segmentButtons.isEmpty else { return }
-        let inset: CGFloat = 3
-        let count = CGFloat(segmentButtons.count)
-        let segW = (bounds.width - inset * 2) / count
-        let segH = bounds.height - inset * 2
-        let thumbRadius: CGFloat = (trackStyle == .floatingCapsule) ? (segH * 0.5) : 9.5
-        for (i, btn) in segmentButtons.enumerated() {
-            btn.frame = CGRect(x: inset + CGFloat(i) * segW, y: inset, width: segW, height: segH)
-        }
-        let clamped = min(max(0, selectedIndex), segmentButtons.count - 1)
-        thumbView.frame = CGRect(x: inset + CGFloat(clamped) * segW, y: inset, width: segW, height: segH)
-        thumbView.applyContinuousCorners(thumbRadius, clipsToBounds: false)
-        thumbView.layer.shadowPath = UIBezierPath(roundedRect: thumbView.bounds, cornerRadius: thumbRadius).cgPath
-    }
-
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            if trackStyle == .rounded {
-                trackView.applyHairlineBorder(color: MarcoColors.hairlineBorder)
-            }
-            applyThumbSurfaceColors()
-            let colors = segmentTextColors()
-            for (i, btn) in segmentButtons.enumerated() {
-                btn.setTitleColor(i == selectedIndex ? colors.active : colors.inactive, for: .normal)
-            }
-        }
+        onSelectionChanged?(selectedIndex)
     }
 }
 

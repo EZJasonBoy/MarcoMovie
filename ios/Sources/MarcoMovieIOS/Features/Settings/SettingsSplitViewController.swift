@@ -1284,7 +1284,6 @@ public final class SettingsSplitViewController: UIViewController,
         detailNavController.view.translatesAutoresizingMaskIntoConstraints = false
         detailNavController.navigationBar.prefersLargeTitles = false
         detailNavController.navigationBar.tintColor = MarcoColors.accentTint
-        MarcoInteractivePopCoordinator.install(on: detailNavController)
         detailContainerView.addSubview(detailNavController.view)
         NSLayoutConstraint.activate([
             detailNavController.view.topAnchor.constraint(equalTo: detailContainerView.topAnchor),

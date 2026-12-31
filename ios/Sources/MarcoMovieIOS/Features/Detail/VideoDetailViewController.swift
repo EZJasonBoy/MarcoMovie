@@ -1012,16 +1012,8 @@ private final class FloatingGlassActionCapsule: UIView, UIPointerInteractionDele
 
     private func applyVisualStyle() {
         glassSurface.overrideUserInterfaceStyle = .dark
-        if isActiveHighlight {
-            glassSurface.contentView.backgroundColor = UIColor(red: 0.86, green: 0.16, blue: 0.30, alpha: 0.88)
-        } else {
-            glassSurface.contentView.backgroundColor = UIColor(
-                red: 0.06,
-                green: 0.07,
-                blue: 0.11,
-                alpha: isOverDarkBackdrop ? 0.48 : 0.78
-            )
-        }
+        glassSurface.contentView.backgroundColor = isActiveHighlight
+            ? UIColor.systemPink.withAlphaComponent(0.72) : .clear
         iconView.image = MarcoSymbols.image(currentSymbolName, pointSize: 13.5, weight: .semibold)?
             .withRenderingMode(.alwaysTemplate)
         iconView.tintColor = .white
@@ -1269,7 +1261,7 @@ public final class VideoDetailViewController: UIViewController,
     )
     private let heroActionRow = UIStackView()
     private let heroDownloadButton = DetailCapsulePillButton(type: .custom)
-    private let heroDownloadBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
+    private let heroDownloadBlurView = UIVisualEffectView(effect: nil)
     private let matchedFileNameLabel = UILabel()
 
     // Tabletop Lower-Pane Synopsis Card (keeps Upper 455pt Showcase strictly clean above 455..495pt crease)
@@ -3611,8 +3603,11 @@ public final class VideoDetailViewController: UIViewController,
         heroDownloadButton.accessibilityIdentifier = "marco.detail.download_button"
         heroDownloadButton.accessibilityLabel = "下载"
         heroDownloadButton.clipsToBounds = true
-        heroDownloadButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        heroDownloadButton.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+        MarcoGlassSurfaceView.applyChrome(to: heroDownloadBlurView, overDark: true)
+        heroDownloadButton.backgroundColor = .clear
+        if !MarcoGlassSurfaceView.usesNativeGlass26() {
+            heroDownloadButton.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+        }
         heroDownloadButton.setTitle("下载", for: .normal)
         heroDownloadButton.setTitleColor(.white, for: .normal)
         heroDownloadButton.titleLabel?.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)

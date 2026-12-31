@@ -86,7 +86,7 @@ private struct LibraryDownloadGroup: Hashable {
     let siteKey: String
     let siteName: String
     let isPrivate: Bool
-    let tasks: [DownloadTask]
+    var tasks: [DownloadTask]
 
     var episodeCount: Int { tasks.count }
     var completedCount: Int { tasks.filter { $0.status == .completed }.count }
@@ -837,7 +837,7 @@ private final class DownloadSeriesHeaderCell: UICollectionViewCell {
 
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         statusLabel.font = MarcoTypography.badge
-        statusLabel.numberOfLines = 1
+        statusLabel.numberOfLines = 2
         card.addSubview(statusLabel)
 
         toggleAllButton.translatesAutoresizingMaskIntoConstraints = false
@@ -862,7 +862,7 @@ private final class DownloadSeriesHeaderCell: UICollectionViewCell {
 
         trailingActionsStack.translatesAutoresizingMaskIntoConstraints = false
         trailingActionsStack.axis = .horizontal
-        trailingActionsStack.spacing = 4
+        trailingActionsStack.spacing = 0
         trailingActionsStack.alignment = .center
         trailingActionsStack.setContentHuggingPriority(.required, for: .horizontal)
         trailingActionsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -892,10 +892,10 @@ private final class DownloadSeriesHeaderCell: UICollectionViewCell {
 
             chevronView.widthAnchor.constraint(equalToConstant: 14),
             chevronView.heightAnchor.constraint(equalToConstant: 14),
-            deleteAllButton.widthAnchor.constraint(equalToConstant: 32),
-            deleteAllButton.heightAnchor.constraint(equalToConstant: 32),
-            toggleAllButton.widthAnchor.constraint(equalToConstant: 34),
-            toggleAllButton.heightAnchor.constraint(equalToConstant: 34),
+            deleteAllButton.widthAnchor.constraint(equalToConstant: 44),
+            deleteAllButton.heightAnchor.constraint(equalToConstant: 44),
+            toggleAllButton.widthAnchor.constraint(equalToConstant: 44),
+            toggleAllButton.heightAnchor.constraint(equalToConstant: 44),
 
             titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
             titleLabel.leadingAnchor.constraint(equalTo: posterImageView.trailingAnchor, constant: 12),
@@ -923,15 +923,7 @@ private final class DownloadSeriesHeaderCell: UICollectionViewCell {
         posterImageView.image = nil
     }
 
-    func configure(group: LibraryDownloadGroup, headers: [String: String], expanded: Bool) {
-        titleLabel.text = group.title
-        countBadgeLabel.text = " \(group.episodeCount) "
-
-        var metaParts = group.lineNames
-        metaParts.append("共 \(group.episodeCount) 集")
-        if group.isPrivate { metaParts.append("隐私隔离") }
-        metaLabel.text = metaParts.joined(separator: " · ")
-
+    func updateProgress(_ group: LibraryDownloadGroup) {
         let failedOnly = group.failedCount > 0 && !group.hasActive
         let tint: UIColor = group.allCompleted
             ? MarcoColors.success
@@ -941,6 +933,18 @@ private final class DownloadSeriesHeaderCell: UICollectionViewCell {
 
         statusLabel.text = group.aggregateStatusText
         statusLabel.textColor = group.allCompleted ? MarcoColors.success : (failedOnly ? MarcoColors.destructive : MarcoColors.secondaryText)
+    }
+
+    func configure(group: LibraryDownloadGroup, headers: [String: String], expanded: Bool) {
+        titleLabel.text = group.title
+        countBadgeLabel.text = " \(group.episodeCount) "
+
+        var metaParts = group.lineNames
+        metaParts.append("共 \(group.episodeCount) 集")
+        if group.isPrivate { metaParts.append("隐私隔离") }
+        metaLabel.text = metaParts.joined(separator: " · ")
+
+        updateProgress(group)
 
         toggleAllButton.isHidden = group.allCompleted
         if !group.allCompleted {
@@ -1029,6 +1033,7 @@ private final class DownloadEpisodeRowCell: UICollectionViewCell {
         contentView.addSubview(card)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.lineBreakMode = .byTruncatingMiddle
         titleLabel.font = MarcoTypography.cardTitle
         titleLabel.textColor = MarcoColors.primaryText
 
@@ -1070,8 +1075,9 @@ private final class DownloadEpisodeRowCell: UICollectionViewCell {
 
             deleteButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
             deleteButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            deleteButton.widthAnchor.constraint(equalToConstant: 28),
-            deleteButton.heightAnchor.constraint(equalToConstant: 28),
+            deleteButton.widthAnchor.constraint(equalToConstant: 44),
+            deleteButton.heightAnchor.constraint(equalToConstant: 44),
+            actionButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             actionButton.centerYAnchor.constraint(equalTo: card.centerYAnchor),
             actionButton.trailingAnchor.constraint(equalTo: deleteButton.leadingAnchor, constant: -6),
@@ -1099,8 +1105,12 @@ private final class DownloadEpisodeRowCell: UICollectionViewCell {
             ? MarcoColors.success
             : (task.status == .failed ? MarcoColors.destructive : MarcoColors.accentTint)
 
-        let bytes = max(task.receivedBytes, task.totalBytes)
-        let sizeSuffix = bytes > 0 ? " · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))" : ""
+        subtitleLabel.numberOfLines = task.status == .failed ? 0 : 2
+        subtitleLabel.textColor = task.status == .failed ? .systemRed : .secondaryLabel
+        let received = ByteCountFormatter.string(fromByteCount: task.receivedBytes, countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: task.totalBytes, countStyle: .file)
+        var sizeSuffix = task.receivedBytes > 0 ? " · \(received)" : ""
+        if task.status == .downloading && task.totalBytes > 0 { sizeSuffix += " / \(total)" }
 
         let statusText: String
         let buttonTitle: String
@@ -1109,7 +1119,7 @@ private final class DownloadEpisodeRowCell: UICollectionViewCell {
             statusText = "已完成\(sizeSuffix)"
             buttonTitle = "离线播放"
         case .downloading:
-            statusText = "缓存中 \(pct)%\(sizeSuffix)"
+            statusText = task.receivedBytes == 0 && pct == 0 ? "正在连接下载源…" : "下载中 \(pct)%\(sizeSuffix)"
             buttonTitle = "暂停"
         case .queued:
             statusText = "排队等待中"
@@ -1195,10 +1205,10 @@ public class FavoritesHistoryHubViewController: UIViewController,
     private let leftBrowserContainer = UIView()
     private let ambientBackdropView = HubAmbientGlowBackdropView()
     private let segmentedHeaderContainer = MarcoGlassContainerView(spacing: 10)
-    private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
+    private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 22, isInteractive: true)
     private let floatingBackButton = UIButton(type: .system)
     private let segmentedBar = MarcoGlassSegmentedBar(titles: ["收藏", "历史"], trackStyle: .floatingCapsule)
-    private let floatingActionGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
+    private let floatingActionGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 22, isInteractive: true)
     private let floatingActionButton = UIButton(type: .system)
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<HubSection, HubItem>!
@@ -1416,25 +1426,20 @@ public class FavoritesHistoryHubViewController: UIViewController,
     }
 
     @objc private func handleFloatingContextActionTapped() {
+        guard activeSegment == .favorites else { return }
         MarcoHaptics.selection()
-        switch activeSegment {
-        case .favorites:
-            openSeriesCalendar()
-        case .history:
-            if !historyItems.isEmpty {
-                confirmClearAll()
-            }
-        }
+        openSeriesCalendar()
     }
 
     private func updateFloatingBackButtonVisibility() {
         let canPop = (navigationController?.viewControllers.count ?? 0) > 1
         let canDismiss = (presentingViewController != nil) && ((navigationController?.viewControllers.first === self) || navigationController == nil)
         floatingBackGlass.isHidden = !(canPop || canDismiss)
-        let backInk: UIColor = traitCollection.userInterfaceStyle == .light ? .label : .white
+        let backInk: UIColor = .label
+        floatingBackButton.accessibilityLabel = canPop ? "返回" : "关闭"
         floatingBackButton.tintColor = backInk
         floatingBackButton.setImage(
-            MarcoSymbols.image("chevron.left", pointSize: 15.5, weight: .semibold, hierarchicalColor: backInk),
+            MarcoSymbols.image(canPop ? "chevron.backward" : "xmark", pointSize: 17, weight: .semibold, hierarchicalColor: backInk),
             for: .normal
         )
     }
@@ -1470,10 +1475,6 @@ public class FavoritesHistoryHubViewController: UIViewController,
         leftBrowserContainer.addSubview(segmentedHeaderContainer)
 
         floatingBackGlass.translatesAutoresizingMaskIntoConstraints = false
-        floatingBackGlass.layer.shadowColor = UIColor.black.cgColor
-        floatingBackGlass.layer.shadowOpacity = 0.22
-        floatingBackGlass.layer.shadowRadius = 10
-        floatingBackGlass.layer.shadowOffset = CGSize(width: 0, height: 4)
         segmentedHeaderContainer.contentView.addSubview(floatingBackGlass)
 
         floatingBackButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1497,10 +1498,6 @@ public class FavoritesHistoryHubViewController: UIViewController,
         segmentedHeaderContainer.contentView.addSubview(segmentedBar)
 
         floatingActionGlass.translatesAutoresizingMaskIntoConstraints = false
-        floatingActionGlass.layer.shadowColor = UIColor.black.cgColor
-        floatingActionGlass.layer.shadowOpacity = 0.22
-        floatingActionGlass.layer.shadowRadius = 10
-        floatingActionGlass.layer.shadowOffset = CGSize(width: 0, height: 4)
         segmentedHeaderContainer.contentView.addSubview(floatingActionGlass)
 
         floatingActionButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1557,8 +1554,8 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
             floatingBackGlass.leadingAnchor.constraint(equalTo: hostContent.leadingAnchor, constant: 16),
             floatingBackGlass.centerYAnchor.constraint(equalTo: hostContent.centerYAnchor),
-            floatingBackGlass.widthAnchor.constraint(equalToConstant: 38),
-            floatingBackGlass.heightAnchor.constraint(equalToConstant: 38),
+            floatingBackGlass.widthAnchor.constraint(equalToConstant: 44),
+            floatingBackGlass.heightAnchor.constraint(equalToConstant: 44),
 
             floatingBackButton.topAnchor.constraint(equalTo: floatingBackGlass.contentView.topAnchor),
             floatingBackButton.leadingAnchor.constraint(equalTo: floatingBackGlass.contentView.leadingAnchor),
@@ -1576,8 +1573,8 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
             floatingActionGlass.trailingAnchor.constraint(equalTo: hostContent.trailingAnchor, constant: -16),
             floatingActionGlass.centerYAnchor.constraint(equalTo: hostContent.centerYAnchor),
-            floatingActionGlass.widthAnchor.constraint(equalToConstant: 38),
-            floatingActionGlass.heightAnchor.constraint(equalToConstant: 38),
+            floatingActionGlass.widthAnchor.constraint(equalToConstant: 44),
+            floatingActionGlass.heightAnchor.constraint(equalToConstant: 44),
 
             floatingActionButton.topAnchor.constraint(equalTo: floatingActionGlass.contentView.topAnchor),
             floatingActionButton.leadingAnchor.constraint(equalTo: floatingActionGlass.contentView.leadingAnchor),
@@ -2072,7 +2069,7 @@ public class FavoritesHistoryHubViewController: UIViewController,
         let isFav = (activeSegment == .favorites)
         let count = isFav ? favoriteItems.count : historyItems.count
         header.configure(
-            title: isFav ? "全部收藏" : "全部历史记录",
+            title: isFav ? "全部收藏" : "观看记录",
             count: count,
             emptyHint: isFav ? "点亮影片详情页爱心即可收集" : "开始观影后将在此展示全部记录",
             layoutMode: activeLayoutMode
@@ -2318,12 +2315,12 @@ public class FavoritesHistoryHubViewController: UIViewController,
                     headers: store.headers(forSiteKey: fav.site),
                     isPrivate: isPrivSpace || store.config.isPrivateSiteKey(fav.site),
                     statusDotColor: LibraryHubFormatters.favoriteHeartColor,
-                    statusLeadText: "珍藏明信片",
+                    statusLeadText: "已收藏",
                     statusTrailText: style.displayName,
                     progressFraction: nil,
                     progressBarColor: LibraryHubFormatters.favoriteHeartColor,
                     progressSummaryText: "",
-                    primaryButtonTitle: "立即品鉴",
+                    primaryButtonTitle: "查看详情",
                     isFavorite: true
                 )
             }
@@ -2470,7 +2467,9 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
         switch activeSegment {
         case .favorites:
-            let calInk: UIColor = traitCollection.userInterfaceStyle == .light ? .label : .white
+            floatingActionButton.menu = nil
+            floatingActionButton.showsMenuAsPrimaryAction = false
+            let calInk: UIColor = .label
             floatingActionButton.setImage(
                 MarcoSymbols.image("calendar", pointSize: 15.5, weight: .semibold, hierarchicalColor: calInk),
                 for: .normal
@@ -2481,12 +2480,14 @@ public class FavoritesHistoryHubViewController: UIViewController,
 
         case .history:
             if !historyItems.isEmpty {
-                let trashTint = UIColor(red: 1.0, green: 0.42, blue: 0.48, alpha: 1.0)
-                floatingActionButton.setImage(
-                    MarcoSymbols.image("trash", pointSize: 15.0, weight: .semibold, hierarchicalColor: trashTint),
-                    for: .normal
-                )
-                floatingActionButton.accessibilityLabel = "清空记录"
+                floatingActionButton.setImage(UIImage(systemName: "ellipsis"), for: .normal)
+                floatingActionButton.accessibilityLabel = "历史记录选项"
+                let clear = UIAction(title: "清空全部历史记录", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+                    guard let self = self, self.activeSegment == .history else { return }
+                    self.confirmClearAll()
+                }
+                floatingActionButton.menu = UIMenu(children: [clear])
+                floatingActionButton.showsMenuAsPrimaryAction = true
                 floatingActionButton.accessibilityIdentifier = "marco.library.hub_clear_history"
                 floatingActionGlass.isHidden = false
             } else {
@@ -2983,6 +2984,7 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
     private var collectionView: UICollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, DownloadItem>!
     private var cachedDownloads: [DownloadTask] = []
+    private var taskIndices: [String: Int] = [:]
     private var expandedSeriesKeys: Set<String> = []
     private var needsDataRefresh = false
     private var hasLoadedInitialData = false
@@ -3011,7 +3013,7 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
         configureDataSource()
 
         let nc = NotificationCenter.default
-        nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleProgress(_:)), name: .marcoDownloadsDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
         hasLoadedInitialData = true
@@ -3025,6 +3027,30 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
             hasLoadedInitialData = true
             needsDataRefresh = false
             reloadDownloads()
+        }
+    }
+
+    @objc private func handleProgress(_ notification: Notification) {
+        guard let event = notification.object as? DownloadProgressEvent,
+              event.status == .downloading, !store.isPrivacySpaceUnlocked,
+              viewIfLoaded?.window != nil,
+              let index = taskIndices[event.taskId], cachedDownloads[index].status == .downloading else {
+            handleStateChanged()
+            return
+        }
+        // Byte updates should not tear down a tapped button or reload every poster.
+        cachedDownloads[index].progress = event.progress
+        cachedDownloads[index].receivedBytes = event.receivedBytes
+        cachedDownloads[index].totalBytes = event.totalBytes
+        for path in collectionView.indexPathsForVisibleItems {
+            guard let item = dataSource.itemIdentifier(for: path) else { continue }
+            switch item {
+            case .episode(let task) where task.id == event.taskId:
+                (collectionView.cellForItem(at: path) as? DownloadEpisodeRowCell)?.configure(task: cachedDownloads[index])
+            case .seriesHeader(let group, _) where group.tasks.contains(where: { $0.id == event.taskId }):
+                (collectionView.cellForItem(at: path) as? DownloadSeriesHeaderCell)?.updateProgress(latestGroup(group))
+            default: break
+            }
         }
     }
 
@@ -3069,6 +3095,19 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
         ])
     }
 
+    // The diffable snapshot stays stable during byte updates. Reused cells must
+    // read the current progress even if they were offscreen for several ticks.
+    private func latestTask(_ task: DownloadTask) -> DownloadTask {
+        guard let index = taskIndices[task.id] else { return task }
+        return cachedDownloads[index]
+    }
+
+    private func latestGroup(_ group: LibraryDownloadGroup) -> LibraryDownloadGroup {
+        var current = group
+        current.tasks = group.tasks.map { latestTask($0) }
+        return current
+    }
+
     private func headers(for group: LibraryDownloadGroup) -> [String: String] {
         if let taskHeaders = group.tasks.first?.headers, !taskHeaders.isEmpty {
             return taskHeaders
@@ -3080,13 +3119,15 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
         dataSource = UICollectionViewDiffableDataSource<Int, DownloadItem>(collectionView: collectionView) { [weak self] cv, ip, item in
             guard let self = self else { return nil }
             switch item {
-            case .seriesHeader(let group, let expanded):
+            case .seriesHeader(let snapshotGroup, let expanded):
+                let group = self.latestGroup(snapshotGroup)
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: DownloadSeriesHeaderCell.reuseIdentifier, for: ip) as! DownloadSeriesHeaderCell
                 cell.configure(group: group, headers: self.headers(for: group), expanded: expanded)
                 cell.onToggleAll = { [weak self] in self?.toggleDownloadGroup(group) }
                 cell.onDeleteAll = { [weak self] in self?.confirmDeleteDownloadGroup(group) }
                 return cell
-            case .episode(let task):
+            case .episode(let snapshotTask):
+                let task = self.latestTask(snapshotTask)
                 let cell = cv.dequeueReusableCell(withReuseIdentifier: DownloadEpisodeRowCell.reuseIdentifier, for: ip) as! DownloadEpisodeRowCell
                 cell.configure(task: task)
                 cell.onActionTapped = { [weak self] in self?.handleDownloadAction(task) }
@@ -3111,12 +3152,15 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
                 self.applySnapshot()
                 return
             }
-            self.cachedDownloads = await self.store.downloadManager.allTasks(includePrivate: false)
+            let current = await self.store.downloadManager.allTasks(includePrivate: false)
+            self.cachedDownloads = self.store.isPrivacySpaceUnlocked ? [] : current
             self.applySnapshot()
         }
     }
 
     private func applySnapshot() {
+        taskIndices.removeAll(keepingCapacity: true)
+        for (index, task) in cachedDownloads.enumerated() { taskIndices[task.id] = index }
         let groups = LibraryDownloadGroup.buildGroups(from: cachedDownloads)
         var snapshot = NSDiffableDataSourceSnapshot<Int, DownloadItem>()
         snapshot.appendSections([0])
@@ -3273,11 +3317,43 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
                 self.reloadDownloads()
             }
         case .paused, .failed:
-            Task { [weak self] in
-                guard let self = self else { return }
-                await self.store.downloadManager.resume(taskId: task.id)
-                self.reloadDownloads()
+            let shareURL = CmsClient.decodeCatPawBase64NetdiskShareUrl(task.sourceUrl) ?? task.sourceUrl
+            if task.status == .failed, let url = URLComponents(string: shareURL),
+               ["mmcloud", "mmwogg"].contains(url.scheme?.lowercased() ?? ""), url.host?.lowercased() == "uc",
+               url.queryItems?.contains(where: { ["fid", "file_id"].contains($0.name) && $0.value?.isEmpty == false }) == true,
+               NetdiskService.parseUcDualCredential(store.storage.netdiskCredential(for: "uc")).hasPcCookie {
+                let alert = UIAlertController(
+                    title: "重试 UC 下载",
+                    message: "可按原线路重试，或先转存本集再用网盘账号下载。UC TV 线路也可能转存。转存文件会占用 UC 网盘空间，下载后请自行清理 0000temp 目录。",
+                    preferredStyle: .alert
+                )
+                alert.addAction(UIAlertAction(title: "按原线路重试", style: .default) { [weak self] _ in
+                    self?.resumeDownload(task)
+                })
+                alert.addAction(UIAlertAction(title: "转存并下载", style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    let storage = self.store.storage
+                    let credential = storage.netdiskCredential(for: "uc")
+                    self.resumeDownload(task) { queued in
+                        guard queued.sourceUrl == task.sourceUrl, storage.netdiskCredential(for: "uc") == credential else {
+                            throw MarcoError.networkFailure("网盘账号或剧集已变化，请重新选择")
+                        }
+                        return try await CloudShareClient().resolveUcTransferredDownload(rawUrl: shareURL, credential: credential)
+                    }
+                })
+                alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+                present(alert, animated: true)
+            } else {
+                resumeDownload(task)
             }
+        }
+    }
+
+    private func resumeDownload(_ task: DownloadTask, using resolver: DownloadManager.StreamResolver? = nil) {
+        Task { [weak self] in
+            guard let self = self else { return }
+            await self.store.downloadManager.resume(taskId: task.id, using: resolver)
+            self.reloadDownloads()
         }
     }
 }

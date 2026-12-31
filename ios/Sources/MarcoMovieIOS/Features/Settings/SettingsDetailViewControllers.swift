@@ -34,6 +34,22 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         navigationItem.largeTitleDisplayMode = .never
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Settings can also be pushed from an embedded wallet with no root delegate.
+        guard let nav = navigationController, nav.topViewController === self,
+              nav.viewControllers.first !== self else { return }
+        if nav.isNavigationBarHidden { nav.setNavigationBarHidden(false, animated: animated) }
+        navigationItem.setHidesBackButton(false, animated: false)
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if let nav = navigationController, nav.topViewController === self, !nav.isNavigationBarHidden {
+            MarcoInteractivePopCoordinator.ensureActive(on: nav)
+        }
+    }
+
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         resizeVisualDashboardHeaderIfNeeded(force: false)

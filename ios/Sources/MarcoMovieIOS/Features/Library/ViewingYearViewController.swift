@@ -479,7 +479,7 @@ private final class ViewingReportOverviewModuleCell: UITableViewCell {
 
     private let periodBar = MarcoGlassSegmentedBar(
         titles: ViewingReportGranularity.allCases.map(\.shortTitle),
-        trackStyle: .floatingCapsule
+        trackStyle: .rounded
     )
     private let weekStripStack = UIStackView()
     private var dayButtons: [UIControl] = []
@@ -755,7 +755,7 @@ private final class ViewingReportOverviewModuleCell: UITableViewCell {
         let isDark = traitCollection.userInterfaceStyle != .light
         let primaryInk: UIColor = isDark ? .white : .label
         let mutedInk: UIColor = isDark ? UIColor.white.withAlphaComponent(0.50) : .secondaryLabel
-        let roseAccent = UIColor(red: 0.86, green: 0.50, blue: 0.72, alpha: 1.0)
+        let roseAccent = MarcoColors.accentTint
 
         periodBar.setSelectedIndex(report.granularity.rawValue, animated: animated)
 
@@ -989,7 +989,7 @@ private final class ViewingReportTrendBarCardCell: UITableViewCell {
         badgeLabel.textColor = mutedInk
         emptyIconView.tintColor = isDark ? UIColor.white.withAlphaComponent(0.28) : UIColor.tertiaryLabel
         emptyLabel.textColor = mutedInk
-        chartSummaryLabel.textColor = UIColor(red: 0.88, green: 0.58, blue: 0.82, alpha: 1.0)
+        chartSummaryLabel.textColor = MarcoColors.accentTint
 
         let hasData = report.total > 0
         chartView.isHidden = !hasData
@@ -1696,8 +1696,9 @@ public final class ViewingYearViewController: UITableViewController {
     private var shouldAutoRunAiOnce: Bool
     private var hasAnimatedPeriodSwitch: Bool = false
 
-    private let periodPickerButton = UIButton(type: .system)
-    private var lastTopHeaderWidth: CGFloat = 0
+    private let periodItem = UIBarButtonItem(
+        image: UIImage(systemName: "calendar"), style: .plain, target: nil, action: nil
+    )
 
     public init(
         store: AppStateStore = .shared,
@@ -1739,7 +1740,10 @@ public final class ViewingYearViewController: UITableViewController {
         tableView.register(ViewingReportHistoryFootprintCell.self, forCellReuseIdentifier: ViewingReportHistoryFootprintCell.reuseIdentifier)
         tableView.register(ViewingReportAiGlassCardCell.self, forCellReuseIdentifier: ViewingReportAiGlassCardCell.reuseIdentifier)
 
-        buildFloatingLiquidGlassTopHeader(force: true)
+        periodItem.accessibilityIdentifier = "marco.viewing.period"
+        periodItem.accessibilityLabel = "选择报告周期"
+        periodItem.isEnabled = false
+        navigationItem.rightBarButtonItem = periodItem
 
         for name in [Notification.Name.marcoPrivacyDidChange, .marcoStateDidChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(reload), name: name, object: nil)
@@ -1748,119 +1752,29 @@ public final class ViewingYearViewController: UITableViewController {
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if let nav = navigationController {
-            nav.setNavigationBarHidden(true, animated: animated)
-            MarcoInteractivePopCoordinator.install(on: nav)
-            MarcoInteractivePopCoordinator.ensureActive(on: nav)
+        // A scrolling table header cannot own Back. Keep navigation available even
+        // when the report is scrolled, loading, or the period menu is being rebuilt.
+        if let nav = navigationController, nav.isNavigationBarHidden {
+            nav.setNavigationBarHidden(false, animated: animated)
         }
-        buildFloatingLiquidGlassTopHeader(force: true)
+        if navigationController?.viewControllers.first === self,
+           navigationController?.presentingViewController != nil {
+            navigationItem.leftBarButtonItem = UIBarButtonItem(
+                barButtonSystemItem: .close, target: self, action: #selector(closeReport)
+            )
+        }
         reload()
+    }
+
+    @objc private func closeReport() {
+        dismiss(animated: true)
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
         guard isViewLoaded else { return }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            buildFloatingLiquidGlassTopHeader(force: true)
             tableView.reloadData()
-        }
-    }
-
-    public override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        let w = tableView.bounds.width
-        if w > 0 && abs(w - lastTopHeaderWidth) > 0.5 {
-            buildFloatingLiquidGlassTopHeader(force: false)
-        }
-    }
-
-    private func buildFloatingLiquidGlassTopHeader(force: Bool) {
-        let w = tableView.bounds.width > 0 ? tableView.bounds.width : 375
-        if !force && tableView.tableHeaderView != nil && abs(w - lastTopHeaderWidth) <= 0.5 {
-            return
-        }
-        lastTopHeaderWidth = w
-        let isDark = traitCollection.userInterfaceStyle != .light
-        let pillInk: UIColor = isDark ? .white : .label
-
-        let header = UIView(frame: CGRect(x: 0, y: 0, width: w, height: 54))
-        header.backgroundColor = .clear
-
-        let canGoBack = (navigationController?.viewControllers.count ?? 0) > 1 || presentingViewController != nil
-        if canGoBack {
-            let backGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
-            backGlass.translatesAutoresizingMaskIntoConstraints = false
-            header.addSubview(backGlass)
-
-            let backBtn = UIButton(type: .system)
-            backBtn.translatesAutoresizingMaskIntoConstraints = false
-            backBtn.tintColor = pillInk
-            backBtn.setImage(
-                MarcoSymbols.image("chevron.left", pointSize: 15.5, weight: .semibold, hierarchicalColor: pillInk),
-                for: .normal
-            )
-            backBtn.accessibilityLabel = "返回"
-            backBtn.accessibilityIdentifier = "marco.viewing.back"
-            backBtn.addTarget(self, action: #selector(handleBackTapped), for: .touchUpInside)
-            backGlass.contentView.addSubview(backBtn)
-
-            NSLayoutConstraint.activate([
-                backGlass.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 16),
-                backGlass.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-                backGlass.widthAnchor.constraint(equalToConstant: 38),
-                backGlass.heightAnchor.constraint(equalToConstant: 38),
-
-                backBtn.topAnchor.constraint(equalTo: backGlass.contentView.topAnchor),
-                backBtn.leadingAnchor.constraint(equalTo: backGlass.contentView.leadingAnchor),
-                backBtn.trailingAnchor.constraint(equalTo: backGlass.contentView.trailingAnchor),
-                backBtn.bottomAnchor.constraint(equalTo: backGlass.contentView.bottomAnchor),
-            ])
-        }
-
-        let titleLbl = UILabel()
-        titleLbl.translatesAutoresizingMaskIntoConstraints = false
-        titleLbl.text = "观影报告"
-        titleLbl.font = UIFont.systemFont(ofSize: 17.5, weight: .semibold)
-        titleLbl.textColor = pillInk
-        titleLbl.textAlignment = .center
-        header.addSubview(titleLbl)
-
-        let periodGlass = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 18, isInteractive: true)
-        periodGlass.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(periodGlass)
-
-        periodPickerButton.removeFromSuperview()
-        periodPickerButton.translatesAutoresizingMaskIntoConstraints = false
-        periodPickerButton.tintColor = pillInk
-        periodPickerButton.setTitleColor(pillInk, for: .normal)
-        periodPickerButton.titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
-        periodPickerButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        periodPickerButton.showsMenuAsPrimaryAction = true
-        periodGlass.contentView.addSubview(periodPickerButton)
-
-        NSLayoutConstraint.activate([
-            titleLbl.centerXAnchor.constraint(equalTo: header.centerXAnchor),
-            titleLbl.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-
-            periodGlass.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -16),
-            periodGlass.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            periodGlass.heightAnchor.constraint(equalToConstant: 36),
-
-            periodPickerButton.topAnchor.constraint(equalTo: periodGlass.contentView.topAnchor),
-            periodPickerButton.leadingAnchor.constraint(equalTo: periodGlass.contentView.leadingAnchor),
-            periodPickerButton.trailingAnchor.constraint(equalTo: periodGlass.contentView.trailingAnchor),
-            periodPickerButton.bottomAnchor.constraint(equalTo: periodGlass.contentView.bottomAnchor),
-        ])
-
-        tableView.tableHeaderView = header
-    }
-
-    @objc private func handleBackTapped() {
-        MarcoHaptics.selection()
-        if let nav = navigationController, nav.viewControllers.count > 1 {
-            nav.popViewController(animated: true)
-        } else if presentingViewController != nil {
-            dismiss(animated: true)
         }
     }
 
@@ -2063,7 +1977,8 @@ public final class ViewingYearViewController: UITableViewController {
 
     private func rebuildPeriodNavigationMenu() {
         guard let currentReport = report else {
-            periodPickerButton.menu = nil
+            periodItem.menu = nil
+            periodItem.isEnabled = false
             return
         }
         let actions = availableKeys.map { key in
@@ -2078,8 +1993,9 @@ public final class ViewingYearViewController: UITableViewController {
                 self.reload()
             }
         }
-        periodPickerButton.setTitle(currentReport.menuTitle, for: .normal)
-        periodPickerButton.menu = UIMenu(title: "选择\(granularity.shortTitle)周期", children: actions)
+        periodItem.accessibilityValue = currentReport.menuTitle
+        periodItem.isEnabled = !actions.isEmpty
+        periodItem.menu = UIMenu(title: "选择\(granularity.shortTitle)周期", children: actions)
     }
 
     private func composeShareableSummaryText() -> String {

@@ -118,8 +118,8 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
 
         let horizontalPad: CGFloat = isIconOnly ? 0 : 12
         var constraints: [NSLayoutConstraint] = [
-            heightAnchor.constraint(equalToConstant: 36),
-            widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            heightAnchor.constraint(equalToConstant: 44),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             glassSurface.topAnchor.constraint(equalTo: topAnchor),
             glassSurface.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -136,7 +136,7 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
         ]
 
         if isIconOnly {
-            constraints.append(widthAnchor.constraint(equalToConstant: 36))
+            constraints.append(widthAnchor.constraint(equalToConstant: 44))
         } else {
             constraints.append(contentsOf: [
                 contentStack.leadingAnchor.constraint(equalTo: glassSurface.contentView.leadingAnchor, constant: horizontalPad),
@@ -173,6 +173,7 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
     }
 
     @objc private func handlePressDown() {
+        guard !MarcoGlassSurfaceView.usesNativeGlass26() else { return }
         guard !UIAccessibility.isReduceMotionEnabled else {
             alpha = 0.78
             return
@@ -191,6 +192,7 @@ private final class MarcoInlineHeaderActionButton: UIView, UIPointerInteractionD
     }
 
     @objc private func handlePressUp() {
+        guard !MarcoGlassSurfaceView.usesNativeGlass26() else { return }
         guard !UIAccessibility.isReduceMotionEnabled else {
             alpha = 1.0
             return

@@ -15,14 +15,9 @@ public enum MarcoGlassStyle: Equatable, Sendable {
 /// Reusable translucent surface that renders genuine hardware-refractive `UIGlassEffect` on iOS 26+
 /// and crisp system materials with a single subtle hairline edge on iOS 14–25.
 public final class MarcoGlassSurfaceView: UIView {
-    /// Deep obsidian smoked Liquid Glass tint (`rgba(0.05, 0.06, 0.09, 0.72)`) for iOS 26 `UIGlassEffect(style: .clear)`.
-    public static let smokedTintColor = UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 0.72)
-    /// Smoked obsidian veil inside `contentView` on iOS 26 so white glyphs stay crisp even over `#F2F2F7` Light Mode canvas.
-    public static let nativeGlassContentVeilColor = UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 0.38)
-    /// High-contrast obsidian backing fill paired with `.systemUltraThinMaterialDark` on iOS 14–25.
-    public static let fallbackSmokedFillColor = UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 0.68)
-    /// Subtle 0.20 white hairline border for iOS 14–25 smoked glass overlays.
-    public static let fallbackHairlineBorderColor = UIColor.white.withAlphaComponent(0.20)
+    static var fallbackFill: UIColor {
+        UIAccessibility.isReduceTransparencyEnabled ? .secondarySystemGroupedBackground : .clear
+    }
 
     public private(set) var style: MarcoGlassStyle
     public let isInteractive: Bool
@@ -58,7 +53,7 @@ public final class MarcoGlassSurfaceView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private static func usesNativeGlass26() -> Bool {
+    static func usesNativeGlass26() -> Bool {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             return !UIAccessibility.isReduceTransparencyEnabled
@@ -67,27 +62,45 @@ public final class MarcoGlassSurfaceView: UIView {
         return false
     }
 
-    private static func makeEffect(for style: MarcoGlassStyle, isInteractive: Bool) -> UIVisualEffect {
-        _ = style
+    static func makeEffect(for style: MarcoGlassStyle, isInteractive: Bool) -> UIVisualEffect? {
+        guard !UIAccessibility.isReduceTransparencyEnabled else { return nil }
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-            let glass = UIGlassEffect(style: .clear)
-            glass.tintColor = smokedTintColor
+        if #available(iOS 26.0, *) {
+            // Regular glass adapts its contrast to the surface it floats over. Cinema
+            // overlays inherit their own controller's dark traits, never a global tint.
+            let glass = UIGlassEffect(style: .regular)
             glass.isInteractive = isInteractive
             return glass
         }
         #endif
+        return UIBlurEffect(style: style == .ultraThin ? .systemThinMaterial : .systemChromeMaterial)
+    }
 
-        return UIBlurEffect(style: .systemUltraThinMaterialDark)
+    /// For existing effect hosts whose controls are siblings of the material.
+    static func applyChrome(to host: UIVisualEffectView, overDark: Bool, radius: CGFloat? = nil) {
+        host.overrideUserInterfaceStyle = overDark ? .dark : .unspecified
+        host.backgroundColor = fallbackFill
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *), usesNativeGlass26() {
+            if !(host.effect is UIGlassEffect) {
+                host.effect = makeEffect(for: .chrome, isInteractive: false)
+                if let radius = radius {
+                    host.cornerConfiguration = .corners(radius: .containerConcentric(minimum: radius))
+                } else {
+                    host.cornerConfiguration = .capsule()
+                }
+            }
+            return
+        }
+        #endif
+        host.effect = makeEffect(for: .chrome, isInteractive: false)
     }
 
     private func setup() {
-        overrideUserInterfaceStyle = .dark
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
 
-        effectView.overrideUserInterfaceStyle = .dark
         effectView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(effectView)
         NSLayoutConstraint.activate([
@@ -190,23 +203,12 @@ public final class MarcoGlassSurfaceView: UIView {
     }
 
     private func applyBorder() {
-        // Native iOS 26 UIGlassEffect renders its own optical specular edge; pair with smoked veil so Light Mode never washes out.
-        if Self.usesNativeGlass26() {
-            effectView.backgroundColor = .clear
-            if effectView.contentView.backgroundColor == nil || effectView.contentView.backgroundColor == .clear {
-                effectView.contentView.backgroundColor = Self.nativeGlassContentVeilColor
-            }
-            effectView.layer.borderWidth = 0
-            effectView.layer.borderColor = nil
-            return
-        }
-        let scale = window?.screen.scale ?? UIScreen.main.scale
-        effectView.backgroundColor = Self.fallbackSmokedFillColor
-        if effectView.contentView.backgroundColor == Self.nativeGlassContentVeilColor {
-            effectView.contentView.backgroundColor = .clear
-        }
-        effectView.layer.borderWidth = 1.0 / max(scale, 1.0)
-        effectView.layer.borderColor = Self.fallbackHairlineBorderColor.cgColor
+        // Keep contentView free for the caller. Adding a second veil here also
+        // tints text fields, menus and other controls using inherited traits.
+        effectView.backgroundColor = Self.fallbackFill
+        let native = Self.usesNativeGlass26()
+        effectView.layer.borderWidth = native ? 0 : 1 / max(1, traitCollection.displayScale)
+        effectView.layer.borderColor = native ? nil : UIColor.separator.resolvedColor(with: traitCollection).cgColor
     }
 }
 
@@ -391,117 +393,31 @@ public final class MarcoLiquidGlassBackdropView: UIView {
     }
 }
 
-/// Pure iOS 26/27 translucent frosted Liquid Glass module card with 24pt continuous corners,
-/// optical `UIGlassEffect` / ultra-thin material blur, and a 1px specular rim border.
+/// Content cards sit below floating chrome. A semantic grouped surface avoids
+/// compositing a live blur for every report module or settings tile on scroll.
 public final class MarcoLiquidGlassCardView: UIView {
-    private let blurView: UIVisualEffectView
-    private let tintVeilView = UIView()
+    public let contentView = UIView()
     public var cornerRadius: CGFloat {
-        didSet { applyCornerGeometry() }
-    }
-
-    public var contentView: UIView {
-        blurView.contentView
+        didSet { layer.cornerRadius = cornerRadius }
     }
 
     public init(cornerRadius: CGFloat = 24) {
         self.cornerRadius = cornerRadius
-        self.blurView = UIVisualEffectView(effect: nil)
         super.init(frame: .zero)
-        setup()
+        backgroundColor = .secondarySystemGroupedBackground
+        layer.cornerCurve = .continuous
+        layer.cornerRadius = cornerRadius
+        clipsToBounds = true
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+        NSLayoutConstraint.activate([
+            contentView.topAnchor.constraint(equalTo: topAnchor),
+            contentView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentView.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    private func setup() {
-        backgroundColor = .clear
-        isOpaque = false
-        clipsToBounds = false
-
-        blurView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(blurView)
-
-        tintVeilView.translatesAutoresizingMaskIntoConstraints = false
-        tintVeilView.isUserInteractionEnabled = false
-        blurView.contentView.addSubview(tintVeilView)
-
-        NSLayoutConstraint.activate([
-            blurView.topAnchor.constraint(equalTo: topAnchor),
-            blurView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            blurView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            blurView.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            tintVeilView.topAnchor.constraint(equalTo: blurView.contentView.topAnchor),
-            tintVeilView.leadingAnchor.constraint(equalTo: blurView.contentView.leadingAnchor),
-            tintVeilView.trailingAnchor.constraint(equalTo: blurView.contentView.trailingAnchor),
-            tintVeilView.bottomAnchor.constraint(equalTo: blurView.contentView.bottomAnchor),
-        ])
-
-        applyCornerGeometry()
-        refreshMaterialStyle()
-    }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        blurView.contentView.sendSubviewToBack(tintVeilView)
-    }
-
-    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-        super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-            refreshMaterialStyle()
-        }
-    }
-
-    private func applyCornerGeometry() {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-            blurView.cornerConfiguration = .corners(
-                radius: .containerConcentric(minimum: max(cornerRadius, 12))
-            )
-        }
-        #endif
-        blurView.layer.cornerRadius = cornerRadius
-        blurView.layer.cornerCurve = .continuous
-        blurView.clipsToBounds = true
-        blurView.contentView.layer.cornerRadius = cornerRadius
-        blurView.contentView.layer.cornerCurve = .continuous
-        blurView.contentView.clipsToBounds = true
-    }
-
-    private func refreshMaterialStyle() {
-        let isDark = traitCollection.userInterfaceStyle != .light
-        let scale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
-
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-            let glass = UIGlassEffect(style: .clear)
-            glass.tintColor = isDark
-                ? UIColor(red: 0.24, green: 0.19, blue: 0.27, alpha: 0.34)
-                : UIColor(white: 1.0, alpha: 0.72)
-            blurView.effect = glass
-            tintVeilView.backgroundColor = isDark
-                ? UIColor.white.withAlphaComponent(0.035)
-                : UIColor.white.withAlphaComponent(0.45)
-            blurView.layer.borderWidth = 1.0 / scale
-            blurView.layer.borderColor = (isDark
-                ? UIColor.white.withAlphaComponent(0.15)
-                : UIColor.black.withAlphaComponent(0.08)).cgColor
-            return
-        }
-        #endif
-
-        blurView.effect = UIBlurEffect(style: isDark ? .systemUltraThinMaterialDark : .systemThinMaterialLight)
-        tintVeilView.backgroundColor = isDark
-            ? UIColor(red: 0.27, green: 0.21, blue: 0.30, alpha: 0.28)
-            : UIColor.white.withAlphaComponent(0.62)
-        blurView.layer.borderWidth = 1.0 / scale
-        blurView.layer.borderColor = (isDark
-            ? UIColor.white.withAlphaComponent(0.15)
-            : UIColor.black.withAlphaComponent(0.08)).cgColor
-    }
+    required init?(coder: NSCoder) { fatalError() }
 }
-

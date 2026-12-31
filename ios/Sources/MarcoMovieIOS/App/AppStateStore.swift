@@ -260,6 +260,7 @@ public final class AppStateStore {
 
         // 5. Wire download progress broadcast & live stream resolution (spider / netdisk / Emby / WebDAV / parse).
         Task {
+            await downloadManager.recoverInterruptedTasks()
             await downloadManager.setProgressHandler { event in
                 Task { @MainActor in
                     AppStateStore.shared.handleDownloadProgress(event)
@@ -2889,7 +2890,8 @@ public final class AppStateStore {
         )
 
         var resolvedUrl = ""
-        var resolvedHeaders = task.headers
+        let isShare = DownloadManager.isCloudShare(task.sourceUrl)
+        var resolvedHeaders: [String: String] = isShare ? [:] : task.headers
 
         do {
             // Omit headerProxy & rangeProxy (default nil) so offline downloads receive the true
@@ -2920,6 +2922,8 @@ public final class AppStateStore {
                 resolvedHeaders[k] = v
             }
         } catch {
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if isShare { throw error }
             if let fallbackUrl = DownloadManager.parseDownloadURL(task.sourceUrl) {
                 let lowerPath = fallbackUrl.path.lowercased()
                 let looksWebPage = lowerPath.hasSuffix(".html") || lowerPath.hasSuffix(".htm") || lowerPath.hasSuffix(".php")

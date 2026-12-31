@@ -419,17 +419,15 @@ final class PlaybackVisualDashboardView: UIView {
 
         let stageTitle = UILabel()
         stageTitle.translatesAutoresizingMaskIntoConstraints = false
-        stageTitle.text = "全屏双击手势分区示意图（轻点对应屏幕分区直接修改）"
+        stageTitle.text = "全屏双击 · 轻点分区修改"
         stageTitle.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
         stageTitle.textColor = MarcoColors.secondaryText
         screenStageCard.addSubview(stageTitle)
 
         let cinemaFrame = UIView()
         cinemaFrame.translatesAutoresizingMaskIntoConstraints = false
-        cinemaFrame.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.15, alpha: 1.0)
+        cinemaFrame.backgroundColor = .tertiarySystemGroupedBackground
         cinemaFrame.applyContinuousCorners(14)
-        cinemaFrame.layer.borderWidth = 1
-        cinemaFrame.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
         screenStageCard.addSubview(cinemaFrame)
 
         let zonesStack = UIStackView()
@@ -469,7 +467,7 @@ final class PlaybackVisualDashboardView: UIView {
             let cap = UILabel()
             cap.text = zoneHeaders[idx]
             cap.font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
-            cap.textColor = UIColor.white.withAlphaComponent(0.66)
+            cap.textColor = .secondaryLabel
 
             let icon = zoneIcons[idx]
             icon.contentMode = .scaleAspectFit
@@ -479,7 +477,7 @@ final class PlaybackVisualDashboardView: UIView {
 
             let actLabel = zoneActionLabels[idx]
             actLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
-            actLabel.textColor = .white
+            actLabel.textColor = .label
             actLabel.textAlignment = .center
             actLabel.adjustsFontSizeToFitWidth = true
             actLabel.minimumScaleFactor = 0.78
