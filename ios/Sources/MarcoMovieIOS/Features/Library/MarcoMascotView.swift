@@ -278,25 +278,25 @@ private final class CompanionRig {
     }
 
     private func load(_ data: Data, joints: [SCNNode]) {
-        guard data.starts(with: "MCM1".utf8) else { return }
+        guard data.starts(with: "MCM2".utf8) else { return }
         let portrait = index == 0 ? nil : UIImage(named: UserProfile.presetAvatarIds[index - 1])
         // Per-joint batches are already interleaved and indexed. Do not rebuild
         // the groom on the main thread, or allocate one SceneKit node per hair.
+        let stride = 48 // position, normal, UV and linear float4 color
         var offset = 4
         while offset + 8 <= data.count {
             let joint = Int(data[offset]), kind = Int(data[offset + 1])
             let count = Int(data[offset + 2]) + Int(data[offset + 3]) * 256
             let length = data[(offset + 4)..<(offset + 8)].reversed().reduce(0) { $0 * 256 + Int($1) }
             offset += 8
-            let end = offset + count * 36
+            let end = offset + count * stride
             let next = end + 2 * length
             guard joints.indices.contains(joint), count > 0, length % 3 == 0, next <= data.count else { return }
             let vertices = data.subdata(in: offset..<end)
             func channel(_ semantic: SCNGeometrySource.Semantic, _ size: Int, _ at: Int) -> SCNGeometrySource {
-                let byteColor = semantic == .color
                 return SCNGeometrySource(data: vertices, semantic: semantic, vectorCount: count,
-                    usesFloatComponents: !byteColor, componentsPerVector: size, bytesPerComponent: byteColor ? 1 : 4,
-                    dataOffset: at, dataStride: 36)
+                    usesFloatComponents: true, componentsPerVector: size, bytesPerComponent: 4,
+                    dataOffset: at, dataStride: stride)
             }
             let element = SCNGeometryElement(data: data.subdata(in: end..<next), primitiveType: .triangles,
                                              primitiveCount: length / 3, bytesPerIndex: 2)

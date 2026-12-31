@@ -6372,6 +6372,35 @@ def resolve_brand_horizontal_light_png(
     )
 
 
+def _scenekit_mesh(raw: bytes) -> bytes:
+    """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
+    if not raw.startswith(b"MCM1") or len(raw) == 4:
+        raise ValueError("Invalid companion asset")
+    colors = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+              for v in (i / 255 for i in range(256))]
+    header = struct.Struct("<BBHI")
+    rgba = struct.Struct("<4f")
+    mesh = bytearray(b"MCM2")
+    data = memoryview(raw)
+    offset = 4
+    while offset < len(data):
+        if offset + header.size > len(data):
+            raise ValueError("Incomplete companion batch header")
+        joint, kind, count, indices = header.unpack_from(data, offset)
+        start = offset + header.size
+        end = start + count * 36
+        after = end + indices * 2
+        if joint >= 10 or kind >= 6 or not count or not indices or indices % 3 or after > len(data):
+            raise ValueError("Invalid companion batch")
+        mesh.extend(data[offset:start])
+        for geometry, r, g, b, a in struct.iter_unpack("<32s4B", data[start:end]):
+            mesh.extend(geometry)
+            mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
+        mesh.extend(data[end:after])
+        offset = after
+    return bytes(mesh)
+
+
 def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
     app_icon_src = resolve_app_icon_png()
     logo_mark_src = resolve_logo_mark_png()
@@ -6531,9 +6560,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         # The source tree only accepts text resources and PNGs.
         encoded = mesh.with_suffix(".mesh.b64").read_bytes()
         raw = zlib.decompress(base64.b64decode(encoded))
-        if not raw.startswith(b"MCM1"):
-            raise ValueError(f"Invalid companion asset: {name}")
-        (folder / mesh.name).write_bytes(raw)
+        (folder / mesh.name).write_bytes(_scenekit_mesh(raw))
         _write_json(folder / "Contents.json", {
             "data": [{"filename": mesh.name, "idiom": "universal"}],
             "info": {"author": "xcode", "version": 1},

@@ -315,6 +315,30 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         return count
     }
 
+    // A failed Metal color conversion can leave a perfectly distinct, opaque
+    // white silhouette for every model. Inspect color and contrast on the GPU output.
+    private func assertCompanionRendered(_ image: UIImage, index: Int) throws {
+        let cg = try XCTUnwrap(image.cgImage)
+        let side = 128
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let ctx = try XCTUnwrap(CGContext(
+            data: &pixels, width: side, height: side, bitsPerComponent: 8,
+            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var dark = 0, bright = 0, chromatic = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 3] > 230 {
+            let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
+            if max(r, g, b) < 125 { dark += 1 }
+            if max(r, g, b) > 145 { bright += 1 }
+            if max(r, g, b) - min(r, g, b) > 18 { chromatic += 1 }
+        }
+        XCTAssertGreaterThan(dark, 35, "Missing dark details on companion \(index)")
+        XCTAssertGreaterThan(bright, 35, "Missing highlights on companion \(index)")
+        XCTAssertGreaterThan(chromatic, 80, "Missing color on companion \(index)")
+    }
+
     private func countOpaquePixels(_ image: UIImage) -> Int {
         guard let cg = image.cgImage else { return 0 }
         let width = 64
@@ -3151,8 +3175,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             if store.storage.mascotProgress(config: store.config).starter == nil {
                 XCTAssertEqual(companion.displayedIndex, 0)
                 let gift = stage.snapshot()
-                XCTAssertGreaterThan(countNonBlackPixels(gift), 200)
                 try gift.pngData()?.write(to: directory.appendingPathComponent("\(prefix)_portrait_0.png"))
+                try assertCompanionRendered(gift, index: 0)
                 companion.react()
                 companion.react()
                 await settle(seconds: 1.6)
@@ -3171,10 +3195,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 // The window renderer can omit Metal-backed views. Inspect
                 // actual SceneKit output as well as the page composition.
                 let portrait = stage.snapshot()
-                XCTAssertGreaterThan(countNonBlackPixels(portrait), 200)
                 let png = try XCTUnwrap(portrait.pngData())
                 portraits.insert(Data(SHA256.hash(data: png)))
                 try png.write(to: directory.appendingPathComponent("\(prefix)_portrait_\(index).png"))
+                try assertCompanionRendered(portrait, index: index)
                 companion.react()
             }
             XCTAssertEqual(portraits.count, 8)

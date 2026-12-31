@@ -258,6 +258,28 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             sdk="iphonesimulator",
         )
 
+    def test_companion_vertices_are_linear_float4_for_scenekit(self) -> None:
+        header = struct.pack("<BBHI", 2, 3, 3, 3)
+        points = bytes(range(32))
+        triangles = struct.pack("<3H", 0, 1, 2)
+        batch = header + (points + bytes([255, 128, 0, 255])) * 3 + triangles
+        raw = b"MCM1" + batch * 2
+        mesh = prepare_ios._scenekit_mesh(raw)
+        self.assertEqual(mesh[:4], b"MCM2")
+        size = len(header) + 3 * 48 + len(triangles)
+        self.assertEqual(len(mesh), 4 + 2 * size)
+        for offset in [4, 4 + size]:
+            self.assertEqual(mesh[offset:offset + 8], header)
+            for i in range(3):
+                start = offset + 8 + i * 48
+                self.assertEqual(mesh[start:start + 32], points)
+                red, green, blue, alpha = struct.unpack_from("<4f", mesh, start + 32)
+                self.assertEqual((red, blue, alpha), (1, 0, 1))
+                self.assertAlmostEqual(green, 0.21586, places=5)
+            self.assertEqual(mesh[offset + size - 6:offset + size], triangles)
+        with self.assertRaises(ValueError):
+            prepare_ios._scenekit_mesh(raw[:-1])
+
     def test_light_simulator_prepare_and_synced_assets(self) -> None:
         self.assertEqual(self.light_summary["mode"], "light-simulator")
         self.assertEqual(self.light_summary["enabled_macros"], [])
