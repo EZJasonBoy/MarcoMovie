@@ -168,6 +168,18 @@ public final class MarcoSharedPlaybackSession {
     }
     var loadedStreamKey: StreamKey?
 
+    // A paused stream can lose its decoder or loopback socket while suspended.
+    // The next Play may be in a different controller than the one that saw
+    // the failure, so keep the deferred reopen with the shared stream.
+    struct ForegroundRecovery {
+        var awaitingProxyCheck = false
+        var reopenOnPlay = false
+        var resumeRequested = false
+        var positionMs: Int64 = 0
+        var graceUntil: CFTimeInterval = 0
+    }
+    var foregroundRecovery = ForegroundRecovery()
+
     // Both views drive the same timeline. Reattaching a view must not replay
     // an intro, revive a cancelled countdown or enqueue a second item.
     var privateSkipRecord: VideoSkipRecord?
@@ -187,6 +199,8 @@ public final class MarcoSharedPlaybackSession {
         viewing.finish()
         if !continuing || skipUndo?.previous != true { clearSkipUndo() }
         continuingEpisode = continuing
+        foregroundRecovery.awaitingProxyCheck = false
+        foregroundRecovery.reopenOnPlay = false
         transitionStartedAt = CACurrentMediaTime()
         isStreamLoaded = false
         loadedStreamKey = nil
@@ -706,6 +720,7 @@ public final class MarcoSharedPlaybackSession {
     public func teardown() {
         guard !isTornDown else { return }
         isTornDown = true
+        foregroundRecovery = ForegroundRecovery()
         viewing.finish()
         routeMonitor.cancelMatch()
 

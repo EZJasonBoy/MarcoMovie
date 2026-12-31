@@ -657,7 +657,7 @@ public final class MediaLibrarySettingsViewController: MarcoBaseSettingsTableCon
     private var otherAccounts: [MediaLibraryAccount] = []
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "媒体库与局域网", store: store)
+        super.init(pageTitle: SettingsCategory.mediaLibrary.title, store: store)
     }
 
     deinit {
@@ -3947,7 +3947,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         onDismissed: (() -> Void)? = nil
     ) {
         self.onDismissed = onDismissed
-        super.init(pageTitle: "AI 观影实验室", store: store)
+        super.init(pageTitle: SettingsCategory.aiLab.title, store: store)
     }
 
     deinit {
@@ -8527,7 +8527,7 @@ public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableCont
     private var traktConnectivityTask: Task<Void, Never>?
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "评分铭牌与 API 线路", store: store)
+        super.init(pageTitle: SettingsCategory.ratings.title, store: store)
     }
 
     deinit {
@@ -10312,7 +10312,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private var didDisableIdleTimer = false
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "软件更新与关于", store: store)
+        super.init(pageTitle: SettingsCategory.about.title, store: store)
     }
 
     deinit {

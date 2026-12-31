@@ -191,16 +191,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var becomeActiveObserver: NSObjectProtocol?
     private var foregroundRecoveryObserver: NSObjectProtocol?
     private var preResignMiniPlayingSnapshot: Bool?
-    private var wasMiniPlayingBeforeBackground: Bool = false
-    private var awaitingMiniForegroundRecovery = false
-    private var retryMiniOnNextPlay = false
-    private var miniForegroundRecoveryGraceUntil: CFTimeInterval = 0
     private var shouldDeferMiniRecovery: Bool {
-        awaitingMiniForegroundRecovery || retryMiniOnNextPlay
-            || (!wasMiniPlayingBeforeBackground && CACurrentMediaTime() < miniForegroundRecoveryGraceUntil
+        sharedPlaybackSession.foregroundRecovery.awaitingProxyCheck || sharedPlaybackSession.foregroundRecovery.reopenOnPlay
+            || (!sharedPlaybackSession.foregroundRecovery.resumeRequested && CACurrentMediaTime() < sharedPlaybackSession.foregroundRecovery.graceUntil
                 && !sharedPlaybackSession.isAnyPipActiveOrStarting)
     }
-    private var miniBackgroundPositionMs: Int64 = 0
     private var networkRecoveryDebounceTask: Task<Void, Never>?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
@@ -937,11 +932,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
                       !self.isSessionHandedOffToFullscreen,
                       !self.sharedPlaybackSession.isAnyPipActiveOrStarting
                 else { return }
-                self.awaitingMiniForegroundRecovery = true
-                self.wasMiniPlayingBeforeBackground = self.preResignMiniPlayingSnapshot
+                self.sharedPlaybackSession.foregroundRecovery.awaitingProxyCheck = true
+                self.sharedPlaybackSession.foregroundRecovery.resumeRequested = self.preResignMiniPlayingSnapshot
                     ?? (self.sharedPlaybackSession.playbackRequested || self.isMiniPlaying || self.sharedPlaybackSession.isPlaying)
                 self.preResignMiniPlayingSnapshot = nil
-                self.miniBackgroundPositionMs = max(0, self.sharedPlaybackSession.currentPositionMs)
+                self.sharedPlaybackSession.foregroundRecovery.positionMs = max(0, self.sharedPlaybackSession.currentPositionMs)
                 if self.sharedPlaybackSession.activeEngineMode == .avplayer {
                     self.sharedPlaybackSession.avEngine.pause()
                 }
@@ -981,9 +976,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         anyProxyRebound: Bool
     ) {
         preResignMiniPlayingSnapshot = nil
-        guard awaitingMiniForegroundRecovery else { return }
-        awaitingMiniForegroundRecovery = false
-        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.loadedStreamKey != nil,
+        guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.foregroundRecovery.awaitingProxyCheck else { return }
+        sharedPlaybackSession.foregroundRecovery.awaitingProxyCheck = false
+        guard sharedPlaybackSession.loadedStreamKey != nil,
               isViewLoaded,
               view.window != nil,
               !sharedPlaybackSession.isAnyPipActiveOrStarting
@@ -992,28 +987,28 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
         // A healthy listener can still deliver a late socket failure after
         // the buffered media drains. Keep the pause intent through that window.
-        miniForegroundRecoveryGraceUntil = CACurrentMediaTime() + 35
+        sharedPlaybackSession.foregroundRecovery.graceUntil = CACurrentMediaTime() + 35
         let offlineDead = (sharedPlaybackSession.activeOfflineHlsLease != nil)
             && !(sharedPlaybackSession.activeOfflineHlsLease?.verifyHealthy() ?? false)
         let staleThreshold: TimeInterval = (sharedPlaybackSession.activeEngineMode == .mpv) ? 45.0 : 15.0
-        let needsReload = retryMiniOnNextPlay || anyProxyRebound || offlineDead
+        let needsReload = sharedPlaybackSession.foregroundRecovery.reopenOnPlay || anyProxyRebound || offlineDead
             || hasPlaybackErroredForCurrentLoad || isShowingPlaybackErrorOverlay
             || (backgroundDuration >= staleThreshold && sharedPlaybackSession.currentResolvedURL?.isFileURL != true)
 
         if needsReload {
-            guard wasMiniPlayingBeforeBackground else {
-                retryMiniOnNextPlay = true
+            guard sharedPlaybackSession.foregroundRecovery.resumeRequested else {
+                sharedPlaybackSession.foregroundRecovery.reopenOnPlay = true
                 return
             }
             hideMiniPlaybackErrorOverlay()
             sharedPlaybackSession.currentPositionMs = max(
                 sharedPlaybackSession.currentPositionMs,
-                miniBackgroundPositionMs
+                sharedPlaybackSession.foregroundRecovery.positionMs
             )
             handleMiniPlaybackErrorRetryTapped()
             return
         }
-        if wasMiniPlayingBeforeBackground && !sharedPlaybackSession.playbackRequested {
+        if sharedPlaybackSession.foregroundRecovery.resumeRequested && !sharedPlaybackSession.playbackRequested {
             sharedPlaybackSession.play()
         }
     }
@@ -3142,9 +3137,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
                                                           duration: durMs, seek: targetMs)
         }
         sharedPlaybackSession.currentPositionMs = targetMs
-        miniBackgroundPositionMs = targetMs
+        sharedPlaybackSession.foregroundRecovery.positionMs = targetMs
         tabletopCurrentTimeLabel.text = formatTimecode(targetMs)
-        if retryMiniOnNextPlay { return }
+        if sharedPlaybackSession.foregroundRecovery.reopenOnPlay { return }
         switch sharedPlaybackSession.activeEngineMode {
         case .avplayer:
             sharedPlaybackSession.avEngine.seek(toMs: targetMs)
@@ -3269,8 +3264,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     @objc private func handleMiniPlaybackErrorRetryTapped() {
-        let preservePosition = retryMiniOnNextPlay || sharedPlaybackSession.isStreamLoaded
-        retryMiniOnNextPlay = false
+        let deferredPosition = sharedPlaybackSession.foregroundRecovery.reopenOnPlay ? sharedPlaybackSession.foregroundRecovery.positionMs : nil
+        let preservePosition = deferredPosition != nil || sharedPlaybackSession.isStreamLoaded
+        sharedPlaybackSession.foregroundRecovery.reopenOnPlay = false
         MarcoHaptics.medium()
         hideMiniPlaybackErrorOverlay()
         hideNetdiskAuthOverlay()
@@ -3283,7 +3279,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         PlaybackStreamPrewarmer.shared.invalidateAll()
         let selectedLineIdx = selectedLineIndex
         let retryID = sharedPlaybackSession.routeMonitor.trial.id
-        let carryPosMs = max(0, sharedPlaybackSession.currentPositionMs)
+        let carryPosMs = max(deferredPosition ?? 0, sharedPlaybackSession.currentPositionMs)
         Task { @MainActor [weak self] in
             await AppStateStore.shared.ensurePlaybackProxiesHealthyForReload(rotatePools: true)
             guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
@@ -3946,9 +3942,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         hideMiniPlaybackErrorOverlay()
         miniSubtitleTask?.cancel()
         lastMiniHistoryWrite = CACurrentMediaTime()
-        awaitingMiniForegroundRecovery = false
-        retryMiniOnNextPlay = false
-        miniForegroundRecoveryGraceUntil = 0
+        sharedPlaybackSession.foregroundRecovery = .init()
         sharedPlaybackSession.beginEpisode(continuing: continuing)
         if continuing {
             if sharedPlaybackSession.activeEngineMode == .avplayer {
@@ -4552,7 +4546,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
               sharedPlaybackSession.loadedStreamKey != nil, !hasPlaybackErroredForCurrentLoad else { return }
         if shouldDeferMiniRecovery
             && MarcoError.inferNetdiskAuthIssue(from: failureReason) == nil {
-            retryMiniOnNextPlay = true
+            sharedPlaybackSession.foregroundRecovery.reopenOnPlay = true
             sharedPlaybackSession.isBuffering = false
             miniLoadingSpinner.stopAnimating()
             return
@@ -6296,7 +6290,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     @objc private func handleMiniPlayToggleTapped() {
         MarcoHaptics.light()
-        if retryMiniOnNextPlay {
+        if sharedPlaybackSession.foregroundRecovery.reopenOnPlay {
             handleMiniPlaybackErrorRetryTapped()
             return
         }
@@ -6346,7 +6340,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
         #endif
         sharedPlaybackSession.togglePlayPause()
-        wasMiniPlayingBeforeBackground = sharedPlaybackSession.playbackRequested
+        sharedPlaybackSession.foregroundRecovery.resumeRequested = sharedPlaybackSession.playbackRequested
         isMiniPlaying = sharedPlaybackSession.isPlaying
         updateMiniStatusForActiveTier()
         refreshMiniPlayerOverlayUI()
@@ -7444,7 +7438,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         bufferedMs: Int64
     ) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .avplayer else { return }
-        guard !retryMiniOnNextPlay, sharedPlaybackSession.loadedStreamKey != nil else { return }
+        guard !sharedPlaybackSession.foregroundRecovery.reopenOnPlay, sharedPlaybackSession.loadedStreamKey != nil else { return }
         // An opening decoder can publish zero before applying its resume seek.
         if !sharedPlaybackSession.isStreamLoaded && positionMs < sharedPlaybackSession.currentPositionMs { return }
         sharedPlaybackSession.currentPositionMs = positionMs
@@ -7594,7 +7588,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         bufferedMs: Int64
     ) {
         guard !isSessionHandedOffToFullscreen, sharedPlaybackSession.activeEngineMode == .mpv else { return }
-        guard !retryMiniOnNextPlay, sharedPlaybackSession.loadedStreamKey != nil else { return }
+        guard !sharedPlaybackSession.foregroundRecovery.reopenOnPlay, sharedPlaybackSession.loadedStreamKey != nil else { return }
         // An opening decoder can publish zero before applying its resume seek.
         if !sharedPlaybackSession.isStreamLoaded && positionMs < sharedPlaybackSession.currentPositionMs { return }
         sharedPlaybackSession.currentPositionMs = positionMs

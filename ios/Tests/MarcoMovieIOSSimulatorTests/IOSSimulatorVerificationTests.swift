@@ -8,6 +8,7 @@ import XCTest
 @testable import MarcoIOSCore
 
 #if os(iOS)
+import SceneKit
 import UIKit
 @testable import MarcoMovieIOS
 
@@ -3138,15 +3139,33 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertLessThanOrEqual(nickname.convert(nickname.bounds, to: window).maxX, companion.convert(companion.bounds, to: window).minX + 1)
         XCTAssertGreaterThan(companion.bounds.width, 60)
         if !wantLandscape && !isPad {
+            let stage = try XCTUnwrap(findSubview(ofType: SCNView.self, in: companion))
+            let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+                .appendingPathComponent("sim-screenshots", isDirectory: true)
+            var portraits = Set<Data>()
             for index in 1...8 {
                 companion.configure(index: index)
                 XCTAssertEqual(companion.accessibilityLabel, UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1]))
                 try await captureWindow(window, filename: "\(prefix)_companion_\(index).png", settleSeconds: 0.20)
+                // The window renderer can omit Metal-backed views. Inspect
+                // actual SceneKit output as well as the page composition.
+                let portrait = stage.snapshot()
+                XCTAssertGreaterThan(countNonBlackPixels(portrait), 200)
+                let png = try XCTUnwrap(portrait.pngData())
+                portraits.insert(Data(SHA256.hash(data: png)))
+                try png.write(to: directory.appendingPathComponent("\(prefix)_portrait_\(index).png"))
                 companion.react()
             }
+            XCTAssertEqual(portraits.count, 8)
+            let choose = try XCTUnwrap(findView(accessibilityIdentifier: "marco.mine.companion.picker", in: mineVC.view) as? UIButton)
+            choose.sendActions(for: .touchUpInside)
+            try await captureWindow(window, filename: "\(prefix)_companion_picker.png", settleSeconds: 0.6)
+            XCTAssertNotNil(findView(accessibilityIdentifier: "marco.mine.companion.preview", in: window))
+            mineVC.dismiss(animated: false)
+            await settle(seconds: 0.15)
         }
 
-        // 6. Settings 5 Clean Groups
+        // 6. Settings grouped destinations and playback shortcuts
         coordinator.presentDemoScreen("settings")
         await settle(seconds: 0.55)
         window.layoutIfNeeded()
@@ -9222,11 +9241,19 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             AppearanceSettingsViewController(store: store), HeroRatingsSettingsViewController(store: store),
             PrivacySpaceSettingsViewController(store: store),
         ]
-        for page in pages {
-            let nav = UINavigationController(rootViewController: page)
+        for (index, page) in pages.enumerated() {
+            let nav = UINavigationController(rootViewController: UIViewController())
+            nav.setNavigationBarHidden(true, animated: false)
+            nav.pushViewController(page, animated: false)
             _ = await mountInWindow(nav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
             await settle(seconds: 0.08)
             window.layoutIfNeeded()
+            XCTAssertFalse(nav.isNavigationBarHidden)
+            XCTAssertFalse(page.navigationItem.hidesBackButton)
+            XCTAssertTrue(nav.topViewController === page)
+            if !isPad && !wantLandscape && (1...4).contains(index) {
+                try await captureWindow(window, filename: "\(simEnvironment().prefix)_settings_page_\(index).png", settleSeconds: 0.15)
+            }
             XCTAssertNil(page.tableView.tableHeaderView)
             XCTAssertEqual(page.tableView.style, .insetGrouped)
             XCTAssertTrue(page.tableView.visibleCells.allSatisfy { $0.frame.width <= page.tableView.bounds.width + 1 })
@@ -11235,6 +11262,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         _ = await mountInWindow(mineNav, window: window, scene: scene, isPad: isPad, wantLandscape: wantLandscape)
         await settle(seconds: 0.15)
         window.layoutIfNeeded()
+        // In compact landscape the self-sizing companion header can fill
+        // the viewport. Make UIKit instantiate the report row before testing.
+        mineVC.tableViewForTesting.scrollToRow(at: IndexPath(row: 0, section: 1), at: .middle, animated: false)
+        mineVC.tableViewForTesting.layoutIfNeeded()
         XCTAssertNotNil(findView(accessibilityIdentifier: "marco.mine.row.viewingYear", in: mineVC.view))
         XCTAssertNil(findView(accessibilityIdentifier: "marco.mine.bento.ai_curator", in: mineVC.view))
 
