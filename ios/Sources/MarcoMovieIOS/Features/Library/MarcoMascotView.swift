@@ -97,7 +97,7 @@ final class MarcoMascotView: UIView {
         super.layoutSubviews()
         stage.frame = bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let height = max(376, 318 * bounds.height / bounds.width)
+        let height = max(366, (rig?.index == 8 ? 348 : 318) * bounds.height / bounds.width)
         camera.fieldOfView = 2 * atan(height / 2300) * 180 / .pi
         let unit = bounds.height / height
         CATransaction.begin()
@@ -262,35 +262,35 @@ private final class CompanionRig {
 
     init(index: Int) {
         self.index = index
-        // A common bind space keeps the print, fibres and underlying surface
-        // coincident even at the bend between neck and shoulder.
+        // Eye, shoulder and skull pivots match the Blender armatures.
         let skeleton = SCNNode()
         root.addChildNode(skeleton)
-        for node in [tail, sparks] { root.addChildNode(node) }
-        func anchored(_ control: SCNNode, _ x: Float, _ y: Float) -> SCNNode {
-            skeleton.addChildNode(control)
+        root.addChildNode(sparks)
+        func anchored(_ control: SCNNode, _ x: Float, _ y: Float, parent: SCNNode? = nil) -> SCNNode {
+            (parent ?? skeleton).addChildNode(control)
             control.position = SCNVector3(x, y, 0)
             let bone = SCNNode()
             control.addChildNode(bone)
             bone.position = SCNVector3(-x, -y, 0)
             return bone
         }
-        let skull = anchored(head, 0, index == 0 ? 33 : -26)
-        let shoulderL = anchored(left, -41, -46)
-        let shoulderR = anchored(right, 41, -46)
-        let joints = [root, skull, shoulderL, shoulderR, earL, earR, hair, lids, tail, sparks]
-        for node in [earL, earR, hair, lids] { skull.addChildNode(node) }
+        let skull = anchored(head, 0, index == 0 ? 33 : -4)
+        let shoulders: [Float] = [41, 36, 34, 36, 37, 34, 68, 38, 32]
+        let shoulderL = anchored(left, -shoulders[index], index == 0 ? -46 : -19)
+        let shoulderR = anchored(right, shoulders[index], index == 0 ? -46 : -19)
+        let eyeHeights: [Float] = [-34, 53, 51, 53, 56, 65, 26, 44, 38]
+        let eyes = anchored(lids, 0, eyeHeights[index], parent: skull)
+        let tuft = anchored(hair, 0, 84, parent: skull)
+        let brush = anchored(tail, 29, -89)
+        let joints = [root, skull, shoulderL, shoulderR, earL, earR, tuft, eyes, brush, sparks]
+        for node in [earL, earR] { skull.addChildNode(node) }
         func pin(_ node: SCNNode, _ x: Float, _ y: Float) {
             node.pivot = SCNMatrix4MakeTranslation(x, y, 0)
             node.position = SCNVector3(x, y, 0)
         }
         pin(earL, -65, 61)
         pin(earR, 65, 61)
-        pin(hair, 0, 95)
-        pin(tail, index == 1 || index == 7 ? -15 : 18, -105)
         pin(sparks, 0, 37)
-        let eyeRows: [Float] = [211, 150, 151, 149, 147, 144, 152, 146, 155]
-        pin(lids, 0, 177 - eyeRows[index])
         guard let data = NSDataAsset(name: "marco_companion_\(index)")?.data else {
             assertionFailure("Missing bundled companion mesh")
             return
@@ -301,10 +301,11 @@ private final class CompanionRig {
 
     private func load(_ data: Data, joints: [SCNNode], skeleton: SCNNode) {
         guard data.starts(with: "MCM3".utf8) else { return }
-        let portrait = index == 0 ? nil : UIImage(named: UserProfile.presetAvatarIds[index - 1])
         // Per-joint batches are already interleaved and indexed. Do not rebuild
         // the groom on the main thread, or allocate one SceneKit node per hair.
-        let bones = [skeleton, joints[1], joints[2], joints[3]]
+        let bones = [skeleton, joints[1], joints[2], joints[3], joints[8], joints[7], joints[6]]
+        let atlas = index == 1 ? 0 : (index <= 4 ? 1 : 2)
+        let coat = index == 0 ? nil : UIImage(named: "marco_coat_\(atlas)")
         let rest = bones.map { _ in NSValue(scnMatrix4: SCNMatrix4Identity) }
         var offset = 4
         while offset + 8 <= data.count {
@@ -329,14 +330,16 @@ private final class CompanionRig {
                                               channel(.texcoord, 2, 24), channel(.color, 4, 32)], elements: [element])
             let material = SCNMaterial()
             material.isDoubleSided = true
-            material.lightingModel = .blinn
-            material.locksAmbientWithDiffuse = true
-            if kind == 1 || kind == 4 {
-                material.diffuse.contents = portrait
+            if kind == 1, let coat {
+                // The wardrobe plates already include diffuse lighting.
+                material.lightingModel = .constant
+                material.diffuse.contents = coat
                 material.diffuse.mipFilter = .linear
                 material.diffuse.minificationFilter = .linear
                 material.diffuse.magnificationFilter = .linear
             } else {
+                material.lightingModel = .blinn
+                material.locksAmbientWithDiffuse = true
                 material.diffuse.contents = UIColor.white
             }
             material.specular.contents = UIColor(white: kind == 2 || kind == 5 ? 0.42 : 0.06, alpha: 1)
@@ -372,7 +375,7 @@ private final class CompanionRig {
         let isGift = index == 0
         switch motion {
         case .breathe:
-            lift = (index == 6 ? 10 : 2) * envelope
+            lift = (index == 8 ? 8 : 2) * envelope
             nod = 0.038 * envelope
             tilt = 0.042 * envelope
             armR = 0.10 * envelope
@@ -395,14 +398,42 @@ private final class CompanionRig {
             flick = 0.22 * recoil
         case .signature:
             switch index {
-            case 1: yaw = wave * 0.29; flick = -recoil * 0.28
-            case 2: tilt = 0.17 * recoil; armL = 1.96 * envelope; nod = 0.14 * envelope
-            case 3: nod = 0.19 * wave; lift = 9 * abs(wave); armR = envelope; armL = envelope
-            case 4: armL = 1.1 * envelope - wave; tilt = 0.17 * wave; flick = -0.14 * recoil
-            case 5: armR = 2.05 * envelope; tilt = -0.18 * envelope; yaw = 0.16 * wave
-            case 6: lift = 25 * envelope; yaw = 0.2 * wave; armR = envelope; armL = envelope
-            case 7: nod = 0.22 * recoil; tilt = 0.16 * envelope; blink = max(0, wave)
-            default: armR = envelope * 0.82 + wave * 0.68; armL = armR; lift = 13 * envelope
+            case 1: // Pop up twice with a delayed landing.
+                lift = 16 * abs(sin(2 * p)) * envelope
+                squash = 0.08 * recoil
+                armR = envelope
+                armL = armR
+            case 2:
+                tilt = 0.17 * recoil
+                armL = 1.1 * envelope
+                nod = 0.12 * envelope
+            case 3:
+                nod = 0.14 * wave
+                tilt = 0.16 * envelope
+                armL = -0.44 * envelope
+                armR = armL
+            case 4:
+                armL = 1.05 * envelope - wave * 0.35
+                tilt = 0.17 * wave
+                flick = -0.14 * recoil
+                lift = 12 * envelope
+            case 5:
+                nod = 0.19 * envelope
+                tilt = -0.15 * envelope
+                yaw = 0.18 * wave
+            case 6:
+                lift = 23 * envelope
+                yaw = 0.18 * wave
+                armR = wave
+                armL = wave
+            case 7:
+                nod = 0.14 * recoil
+                tilt = 0.16 * envelope
+                blink = max(0, wave)
+            default:
+                armR = 0.45 * envelope + wave * 0.72
+                armL = armR
+                lift = 17 * envelope
             }
         case .settle:
             yaw = drag * 0.32 * pow(1 - t, 3) * cos(p * 2)
@@ -426,29 +457,18 @@ private final class CompanionRig {
             armR = armL
             tilt = 0.12 * recoil
         }
-        // Keep planted paws near the jacket and let raised paws wave in
-        // their existing arc. The listening pose keeps a hand on the earcup.
-        switch index {
-        case 1:
-            if motion == .greet { swap(&armL, &armR) }
-            armR *= 0.28
-        case 5:
-            armL *= 0.28
-        case 2:
-            armR = armR * 0.19 + wave * 0.12
-            armL *= 0.42
-        case 3:
-            armL = nod * 0.22 - tilt * 0.65
-            yaw *= 0.76
-        case 4: armR *= 0.50
-        case 6:
-            armL *= 0.30
-            armR *= 0.48
-        case 7: armL *= 0.28
-        case 8:
-            armL = armL * 0.4 + wave * 0.20
-            armR = armR * 0.4 + wave * 0.20
-        default: break
+        // Limit the excursion of paws resting on the chest. The wing shapes
+        // use both shoulder controls, with the hands held close to the chest.
+        if !isGift {
+            let rangeL: [Float] = [1, 0.10, 0.19, 0.075, 0.36, 0.20, 0.31, 0.08, 0.26]
+            let rangeR: [Float] = [1, 0.24, 0.22, 0.36, 0.12, 0.28, 0.26, 0.26, 0.26]
+            if motion == .greet {
+                if index == 2 || index == 4 { swap(&armL, &armR) }
+                if index == 8 { armL = armR }
+                if index == 6 { armR = wave }
+            }
+            armL *= rangeL[index]
+            armR *= rangeR[index]
         }
         let appear: Float = motion == .arrive ? 1 - pow(1 - t, 4) * 0.55 : 1
         SCNTransaction.begin()
@@ -457,16 +477,18 @@ private final class CompanionRig {
         root.position.y = lift - 143 * squash
         root.eulerAngles.y = yaw * 0.49
         root.eulerAngles.z = isGift ? 0 : tilt * 0.28
-        head.position.y = (isGift ? 33 : -26) + cap
-        head.eulerAngles = SCNVector3(nod, yaw * 0.79, tilt * 0.88)
+        head.position.y = (isGift ? 33 : -4) + cap
+        head.eulerAngles = SCNVector3(nod * 0.7, yaw * 0.62, tilt * (isGift ? 0.88 : 0.57))
         left.eulerAngles = SCNVector3(-0.26 * armL, 0, -armL)
         right.eulerAngles = SCNVector3(-0.26 * armR, 0, armR)
         earL.eulerAngles.z = flick
         earR.eulerAngles.z = -flick
         hair.eulerAngles.z = -flick * 0.8
-        tail.eulerAngles.z = 0.32 * recoil
-        lids.isHidden = blink < 0.18 || index == 2 || index == 5
-        lids.scale.y = max(0.01, blink)
+        tail.eulerAngles.z = 0.16 * recoil
+        // Only the present uses a lid overlay. The companions compress their
+        // complete eye geometry around each sculpt's natural eye line.
+        lids.isHidden = isGift && blink < 0.18
+        lids.scale.y = isGift ? max(0.01, blink) : max(0.35, 1 - blink)
         sparks.isHidden = burst == 0
         sparks.scale = SCNVector3(burst, burst, 1)
         sparks.position.y = 37 + 70 * burst

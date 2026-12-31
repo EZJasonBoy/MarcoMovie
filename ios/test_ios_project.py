@@ -295,6 +295,26 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             prepare_ios._scenekit_mesh(b"MCM1" + invalid)
 
+    def test_blender_palette_preserves_material_coordinates_and_validates_skin(self) -> None:
+        uv = struct.pack("<ff", .25, .875)
+        point = bytes(24) + uv + bytes([255, 255, 255, 255])
+        header = b"MCM4" + struct.pack("<BBHI", 10, 1, 3, 3)
+        skin = bytes([154, 101, 0, 0, 1, 6, 2, 4])
+        def triangle(bind, last=2):
+            return header + (point + bind) * 3 + struct.pack("<3H", 0, 1, last)
+        expanded = prepare_ios._scenekit_mesh(triangle(skin))
+        self.assertEqual(expanded[36:44], uv)
+        for i in range(3):
+            w = struct.unpack_from("<4f4H", expanded, 12 + 72*i + 48)
+            self.assertAlmostEqual(sum(w[:4]), 1)
+            self.assertEqual(w[4:], (1, 6, 2, 4))
+        for bad in [triangle(skin, 3), triangle(bytes(8)), triangle(skin[:-1] + bytes([7]))]:
+            with self.assertRaises(ValueError):
+                prepare_ios._scenekit_mesh(bad)
+        for index in range(3):
+            plate = prepare_ios.ASSETS_DIR / f"marco_coat_{index}.imageset" / f"coat_{index}.png"
+            self.assertTrue(plate.read_bytes().startswith(b"\x89PNG"))
+
     def test_light_simulator_prepare_and_synced_assets(self) -> None:
         self.assertEqual(self.light_summary["mode"], "light-simulator")
         self.assertEqual(self.light_summary["enabled_macros"], [])

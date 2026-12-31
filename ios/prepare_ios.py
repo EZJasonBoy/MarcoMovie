@@ -6374,7 +6374,8 @@ def resolve_brand_horizontal_light_png(
 
 def _scenekit_mesh(raw: bytes) -> bytes:
     """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
-    if not raw.startswith(b"MCM1") or len(raw) == 4:
+    rigged = raw.startswith(b"MCM4")
+    if not (rigged or raw.startswith(b"MCM1")) or len(raw) == 4:
         raise ValueError("Invalid companion asset")
     colors = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
               for v in (i / 255 for i in range(256))]
@@ -6389,15 +6390,25 @@ def _scenekit_mesh(raw: bytes) -> bytes:
             raise ValueError("Incomplete companion batch header")
         joint, kind, count, indices = header.unpack_from(data, offset)
         start = offset + header.size
-        end = start + count * 36
+        end = start + count * (44 if rigged else 36)
         after = end + indices * 2
         if joint > 10 or kind >= 6 or not count or not indices or indices % 3 or after > len(data):
             raise ValueError("Invalid companion batch")
+        if rigged and (joint != 10 or kind not in (0, 1, 3)):
+            raise ValueError("Invalid rigged companion batch")
+        if any(index >= count for (index,) in struct.iter_unpack("<H", data[end:after])):
+            raise ValueError("Invalid companion vertex index")
         mesh.extend(data[offset:start])
-        for geometry, r, g, b, a in struct.iter_unpack("<32s4B", data[start:end]):
+        fmt = "<32s4B8s" if rigged else "<32s4B"
+        for geometry, r, g, b, a, *packed in struct.iter_unpack(fmt, data[start:end]):
             mesh.extend(geometry)
             mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
-            if joint == 10:
+            if rigged:
+                influence, palette = packed[0][:4], packed[0][4:]
+                if sum(influence) != 255 or max(palette) > 6:
+                    raise ValueError("Invalid companion bone palette")
+                mesh.extend(weights.pack(*(v / 255 for v in influence), *palette))
+            elif joint == 10:
                 # The continuous coat uses its UV slot for compressed controls.
                 # Expand it to a normalized four-bone palette off device.
                 head, arm = struct.unpack_from("<ff", geometry, 24)
@@ -6558,6 +6569,17 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
             avatar_set_dir / "Contents.json",
             {"images": avatar_images, "info": {"author": "xcode", "version": 1}},
         )
+
+    for index in range(3):
+        name = f"marco_coat_{index}"
+        folder = assets_dir / f"{name}.imageset"
+        folder.mkdir(parents=True, exist_ok=True)
+        plate = IOS_AVATAR_PRESETS_DIR.parent / "companions" / f"coat_{index}.png"
+        (folder / plate.name).write_bytes(plate.read_bytes())
+        _write_json(folder / "Contents.json", {
+            "images": [{"filename": plate.name, "idiom": "universal", "scale": "1x"}],
+            "info": {"author": "xcode", "version": 1},
+        })
 
     # Prebuilt 3D companions are data assets on both toolchains. No model
     # authoring dependencies are installed on build hosts or on the device.
