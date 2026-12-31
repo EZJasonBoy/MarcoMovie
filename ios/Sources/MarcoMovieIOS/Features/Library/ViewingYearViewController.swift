@@ -1755,7 +1755,7 @@ public final class ViewingYearViewController: UITableViewController {
         // A scrolling table header cannot own Back. Keep navigation available even
         // when the report is scrolled, loading, or the period menu is being rebuilt.
         if let nav = navigationController, nav.isNavigationBarHidden {
-            nav.setNavigationBarHidden(false, animated: animated)
+            nav.setNavigationBarHidden(false, animated: animated && nav.transitionCoordinator?.isInteractive == true)
         }
         if navigationController?.viewControllers.first === self,
            navigationController?.presentingViewController != nil {

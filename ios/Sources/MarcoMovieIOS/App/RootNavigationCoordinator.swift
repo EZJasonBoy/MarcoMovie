@@ -3042,7 +3042,13 @@ public final class RootNavigationCoordinator: UIViewController,
             || (viewController is DynamicIslandSplitStageTransitionable)
             || isRootTabPage
         if navigationController.isNavigationBarHidden != shouldHideNavBar {
-            navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated)
+            // The page already has a native push transition. A second spring on the
+            // newly revealed bar can leave its Back control untappable after the push.
+            // Keep UIKit in charge of interactive pops (including cancellation).
+            let revealingControls = !shouldHideNavBar
+                && (viewController is ViewingYearViewController || viewController is MarcoBaseSettingsTableController)
+                && navigationController.transitionCoordinator?.isInteractive != true
+            navigationController.setNavigationBarHidden(shouldHideNavBar, animated: animated && !revealingControls)
         }
         // Capture UIKit's delegate before a custom detail page can install its own
         // fallback. Never change the recognizer in the middle of an interactive pop.

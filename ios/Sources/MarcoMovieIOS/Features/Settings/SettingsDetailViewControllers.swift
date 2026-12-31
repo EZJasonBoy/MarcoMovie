@@ -39,7 +39,7 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         // Settings can also be pushed from an embedded wallet with no root delegate.
         guard let nav = navigationController, nav.topViewController === self,
               nav.viewControllers.first !== self else { return }
-        if nav.isNavigationBarHidden { nav.setNavigationBarHidden(false, animated: animated) }
+        if nav.isNavigationBarHidden { nav.setNavigationBarHidden(false, animated: animated && nav.transitionCoordinator?.isInteractive == true) }
         navigationItem.setHidesBackButton(false, animated: false)
     }
 

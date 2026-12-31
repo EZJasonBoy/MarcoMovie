@@ -1662,21 +1662,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
 
             // Hit-test through the window, including root-tab overlays above the nav stack.
-            func assertBackIsReachable(_ nav: UINavigationController) throws {
+            func assertBackIsReachable(_ nav: UINavigationController, file: StaticString = #filePath, line: UInt = #line) async throws {
+                // Network fixtures and a cold renderer can delay the first layout.
+                // Wait for the actual push, then hit-test once without retrying taps.
+                let deadline = Date().addingTimeInterval(2)
+                repeat {
+                    try await Task.sleep(nanoseconds: 16_000_000)
+                } while nav.transitionCoordinator != nil && Date() < deadline
+                XCTAssertNil(nav.transitionCoordinator, "Push did not finish", file: file, line: line)
                 window.layoutIfNeeded()
                 let bar = nav.navigationBar
                 XCTAssertFalse(nav.isNavigationBarHidden)
                 XCTAssertNotNil(bar.backItem)
                 let point = bar.convert(CGPoint(x: 36, y: bar.bounds.midY), to: window)
                 let hit = try XCTUnwrap(window.hitTest(point, with: nil))
-                XCTAssertTrue(hit !== bar && hit.isDescendant(of: bar), "Root chrome intercepted Back: \(hit)")
+                XCTAssertTrue(hit !== bar && hit.isDescendant(of: bar), "Back unreachable in \(String(describing: nav.topViewController)): \(hit)", file: file, line: line)
                 XCTAssertFalse(coordinator.editorialTopBarViewForTesting?.isUserInteractionEnabled == true)
             }
             let libraryNav = try XCTUnwrap(libraryVC.navigationController)
             let report = ViewingYearViewController(store: AppStateStore.shared, initialGranularity: .month)
             libraryNav.pushViewController(report, animated: true)
-            await settle(seconds: 0.65)
-            try assertBackIsReachable(libraryNav)
+            try await assertBackIsReachable(libraryNav)
             XCTAssertEqual(report.navigationItem.rightBarButtonItem?.accessibilityIdentifier, "marco.viewing.period")
             XCTAssertTrue(libraryNav.popViewController(animated: false) === report)
             await settle(seconds: 0.25)
@@ -1729,12 +1735,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 true,
                 "Pushed Settings secondary page must keep interactivePopGestureRecognizer enabled"
             )
-            try assertBackIsReachable(settingsNav)
+            try await assertBackIsReachable(settingsNav)
             XCTAssertTrue(settingsNav.popViewController(animated: false) === appearanceVC)
             let playback = PlaybackSettingsViewController(store: AppStateStore.shared)
             settingsNav.pushViewController(playback, animated: true)
-            await settle(seconds: 0.65)
-            try assertBackIsReachable(settingsNav)
+            try await assertBackIsReachable(settingsNav)
             XCTAssertTrue(settingsNav.popViewController(animated: false) === playback)
             await settle(seconds: 0.25)
             XCTAssertTrue(settingsNav.topViewController === settingsVC)
@@ -11270,6 +11275,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNil(findView(accessibilityIdentifier: "marco.mine.bento.ai_curator", in: mineVC.view))
 
         // 2. Favorites & History Hub: zero AI report button + Section 0 3D CoverFlow gallery + 4-mode switchable Section 1
+        store.storage.setLibraryCollectionLayoutMode(LibraryCollectionLayoutMode.cards.rawValue)
         let hubVC = FavoritesHistoryHubViewController(store: store, initialSegment: .favorites)
         let hubNav = UINavigationController(rootViewController: UIViewController())
         hubNav.pushViewController(hubVC, animated: false)
@@ -11287,6 +11293,25 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         grid.contentOffset.y = 114
         try await captureWindow(window, filename: "\(simEnvironment().prefix)_companion_hub_scroll.png", settleSeconds: 0.20)
         XCTAssertGreaterThanOrEqual(grid.frame.minY, hubVC.segmentedHeaderFrameForTesting.maxY)
+        if !wantLandscape {
+            let cells = grid.visibleCells.compactMap { $0 as? HubFavoritePostcardCell }
+            XCTAssertFalse(cells.isEmpty)
+            for cell in cells {
+                let stamp = try XCTUnwrap(findSubview(ofType: CollectiblePostcardView.self, in: cell))
+                let rect = stamp.convert(stamp.bounds, to: cell.contentView)
+                XCTAssertEqual(rect.width, cell.contentView.bounds.width, accuracy: 1)
+                XCTAssertEqual(rect.height, cell.contentView.bounds.height, accuracy: 1)
+                XCTAssertLessThanOrEqual(stamp.convert(stamp.bounds, to: grid).maxX, grid.bounds.maxX + 1)
+            }
+        }
+        hubVC.selectHubSegment(.history, animated: false)
+        await settle(seconds: 0.15)
+        grid.contentOffset.y = 114
+        try await captureWindow(window, filename: "\(simEnvironment().prefix)_history_hub_scroll.png", settleSeconds: 0.20)
+        XCTAssertGreaterThanOrEqual(grid.frame.minY, hubVC.segmentedHeaderFrameForTesting.maxY)
+        XCTAssertTrue(window.hitTest(center, with: nil)?.isDescendant(of: back) == true)
+        hubVC.selectHubSegment(.favorites, animated: false)
+        await settle(seconds: 0.15)
         grid.contentOffset = .zero
         hubVC.setGalleryFocusedIndexForTesting(1)
         await settle(seconds: 0.08)

@@ -1948,13 +1948,6 @@ internal final class HubFavoritePostcardCell: UICollectionViewCell {
         ])
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if hostContainer.bounds.width > 10, hostContainer.bounds.height > 10 {
-            postcardView?.frame = hostContainer.bounds
-        }
-    }
-
     override func prepareForReuse() {
         super.prepareForReuse()
         imageToken?.cancel()
@@ -1990,8 +1983,16 @@ internal final class HubFavoritePostcardCell: UICollectionViewCell {
             dateStamp: LibraryHubFormatters.postcardDateStamp(item.updated),
             showDevelopWash: false
         )
-        card.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // A diffable cell can be configured while its host is still zero-sized.
+        // A flexible frame would then add the host's first size to the seed frame.
+        card.translatesAutoresizingMaskIntoConstraints = false
         hostContainer.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: hostContainer.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: hostContainer.trailingAnchor),
+            card.topAnchor.constraint(equalTo: hostContainer.topAnchor),
+            card.bottomAnchor.constraint(equalTo: hostContainer.bottomAnchor),
+        ])
         postcardView = card
 
         guard cached == nil, (!item.poster.isEmpty || !item.title.isEmpty) else { return }
