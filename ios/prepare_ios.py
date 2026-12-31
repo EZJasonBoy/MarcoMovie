@@ -6374,7 +6374,8 @@ def resolve_brand_horizontal_light_png(
 
 def _scenekit_mesh(raw: bytes) -> bytes:
     """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
-    rigged = raw.startswith(b"MCM4")
+    animated = raw.startswith(b"MCM5")
+    rigged = animated or raw.startswith(b"MCM4")
     if not (rigged or raw.startswith(b"MCM1")) or len(raw) == 4:
         raise ValueError("Invalid companion asset")
     colors = [v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
@@ -6385,27 +6386,46 @@ def _scenekit_mesh(raw: bytes) -> bytes:
     mesh = bytearray(b"MCM3")
     data = memoryview(raw)
     offset = 4
+    lid_stage = 11
+    if animated:
+        if len(raw) < 40:
+            raise ValueError("Incomplete companion motion library")
+        length = struct.unpack_from("<I", raw, offset)[0]
+        joints, *samples = struct.unpack_from("<8f", raw, 8)
+        if joints != 18 or any(not n.is_integer() or not 2 <= n <= 240 for n in samples):
+            raise ValueError("Invalid companion motion headers")
+        if length != 32 + sum(samples) * (1 + 3*joints) * 16 or length+8 >= len(raw):
+            raise ValueError("Invalid companion motion length")
+        offset = 8 + length
+        mesh = bytearray(data[:offset])
     while offset < len(data):
         if offset + header.size > len(data):
             raise ValueError("Incomplete companion batch header")
         joint, kind, count, indices = header.unpack_from(data, offset)
         start = offset + header.size
-        end = start + count * (44 if rigged else 36)
+        lid = animated and joint in (11, 12, 13)
+        painted = rigged and not lid
+        end = start + count * (44 if painted else 36)
         after = end + indices * 2
-        if joint > 10 or kind >= 6 or not count or not indices or indices % 3 or after > len(data):
+        if (joint > 10 and not lid) or kind >= 6 or not count or not indices or indices % 3 or after > len(data):
             raise ValueError("Invalid companion batch")
-        if rigged and (joint != 10 or kind not in (0, 1, 3)):
+        if lid:
+            if joint != lid_stage or kind != 1 or (joint > 11 and (count, indices) != lid_mesh):
+                raise ValueError("Mismatched eyelid shape keys")
+            lid_mesh = (count, indices)
+            lid_stage += 1
+        if painted and (joint != 10 or kind not in (0, 1, 3)):
             raise ValueError("Invalid rigged companion batch")
         if any(index >= count for (index,) in struct.iter_unpack("<H", data[end:after])):
             raise ValueError("Invalid companion vertex index")
         mesh.extend(data[offset:start])
-        fmt = "<32s4B8s" if rigged else "<32s4B"
+        fmt = "<32s4B8s" if painted else "<32s4B"
         for geometry, r, g, b, a, *packed in struct.iter_unpack(fmt, data[start:end]):
             mesh.extend(geometry)
             mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
-            if rigged:
+            if painted:
                 influence, palette = packed[0][:4], packed[0][4:]
-                if sum(influence) != 255 or max(palette) > 6:
+                if sum(influence) != 255 or max(palette) > (17 if animated else 6):
                     raise ValueError("Invalid companion bone palette")
                 mesh.extend(weights.pack(*(v / 255 for v in influence), *palette))
             elif joint == 10:
@@ -6418,6 +6438,8 @@ def _scenekit_mesh(raw: bytes) -> bytes:
                 mesh.extend(weights.pack(body, head, max(0, -arm), max(0, arm), 0, 1, 2, 3))
         mesh.extend(data[end:after])
         offset = after
+    if animated and lid_stage != 14:
+        raise ValueError("Incomplete companion eyelids")
     return bytes(mesh)
 
 

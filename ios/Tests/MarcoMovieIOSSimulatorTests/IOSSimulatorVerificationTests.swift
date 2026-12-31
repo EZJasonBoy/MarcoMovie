@@ -3209,6 +3209,10 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 try posePNG.write(to: directory.appendingPathComponent("\(prefix)_greeting_\(index).png"))
                 XCTAssertNotEqual(SHA256.hash(data: posePNG), SHA256.hash(data: png))
                 try assertCompanionRendered(waving, index: index)
+                let closed = companion.sampleGreetingForTesting(blink: true)
+                let blinkPNG = try XCTUnwrap(closed.pngData())
+                try blinkPNG.write(to: directory.appendingPathComponent("\(prefix)_blink_\(index).png"))
+                XCTAssertNotEqual(SHA256.hash(data: blinkPNG), SHA256.hash(data: png))
                 companion.react()
             }
             XCTAssertEqual(portraits.count, 8)

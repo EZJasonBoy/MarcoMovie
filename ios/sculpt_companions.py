@@ -383,9 +383,344 @@ def anatomy():
 
 # Bone order is shared with CompanionRig. The palette stores the strongest four
 # influences on each vertex, including the groom, with integer weights summing to 255.
-PIVOT = [41,36,34,36,37,34,68,38,32]
-BONES = ('Body','Look','Paw.L','Paw.R','Tail','Eyes','Crest')
+# SceneKit and the authoring scene share the same rest pivots and performance.
+BONES = ('Pelvis','Chest','Look','Upper.L','Upper.R','Elbow.L','Elbow.R',
+         'Wrist.L','Wrist.R','Tail','Tip','Crest','Thigh.L','Thigh.R',
+         'Shin.L','Shin.R','Foot.L','Foot.R')
+PARENTS = [-1,0,1,1,1,3,4,5,6,0,9,2,0,0,12,13,14,15]
+# Shoulder, humeral hinge, carpus, digit axis. Positions are drawn on each
+# sculpt in its actual resting pose. Echo's arms drive the wing spars.
+ARM = {
+ 1:[[(393,754,1),(305,858,58),(345,822,121),(396,792,150)],
+    [(626,772,-15),(690,919,6),(691,995,39),(663,1084,75)]],
+ 2:[[(289,437,1),(203,452,19),(167,409,43),(129,350,56)],
+    [(449,447,0),(504,513,23),(527,565,50),(528,604,70)]],
+ 3:[[(871,427,8),(776,414,49),(741,347,77),(760,297,84)],
+    [(1063,431,6),(1113,491,16),(1145,510,35),(1210,512,53)]],
+ 4:[[(1492,429,2),(1424,434,42),(1384,416,69),(1327,395,97)],
+    [(1647,431,0),(1708,505,10),(1711,536,30),(1689,550,45)]],
+ 5:[[(209,393,0),(114,432,16),(142,475,44),(169,493,55)],
+    [(358,393,5),(397,470,12),(408,521,24),(404,568,41)]],
+ 6:[[(695,413,0),(670,453,19),(644,469,28),(614,481,38)],
+    [(950,422,-1),(981,395,9),(1005,368,20),(1040,330,25)]],
+ 7:[[(1262,413,0),(1208,451,21),(1234,446,51),(1278,436,78)],
+    [(1422,410,0),(1484,453,1),(1476,491,10),(1456,527,20)]],
+ 8:[[(1832,373,-32),(1749,289,-54),(1656,320,-42),(1587,421,-35)],
+    [(1978,373,-32),(2061,289,-54),(2154,320,-42),(2223,421,-35)]]
+}
 
+
+def pivots():
+    arms = coordinates(ARM[idx])
+    ankle = [0,46,36,39,43,46,35,40,15][idx]
+    return np.array([(0,-85,-6),(0,-51,-3),(0,-4,0),*arms[:,0],*arms[:,1],*arms[:,2],
+                     (24,-91,-25),(73,-72,-30),(0,87,3),(-ankle*.77,-82,-5),(ankle*.77,-82,-5),
+                     (-ankle,-111,1),(ankle,-111,1),(-ankle,-136,2),(ankle,-136,2)])
+
+
+def limb_weights(p,arm,tail,head):
+    # Blend the bends by distance along three individual rest-pose curves,
+    # rather than a horizontal cut through both sides of the costume.
+    x,y,z = p.T
+    w = np.zeros((len(p),len(BONES)))
+    crest = fade(y,86,124)*fade(abs(x),80,42)
+    if idx in (3,6):
+        crest *= .12
+    w[:,11] = head*crest
+    w[:,2] = head-w[:,11]
+    w[:,10] = tail*fade(x,54,91)
+    w[:,9] = tail-w[:,10]
+    trunk = np.maximum(0,1-head-arm-tail)
+    w[:,1] = trunk*fade(y,-77,-19)
+    thigh = fade(y,-81,-110) if idx not in (6,8) else np.zeros(len(p))
+    thigh *= fade(abs(x),5,26)*fade(abs(x),76,54)
+    if idx==7:
+        thigh *= 1-fade(-x,34,55)*fade(y,-126,-105)
+    if idx in (1,2,4,5):
+        thigh *= 1-fade(x,43,65)*fade(-z,1,17)
+    w[:,0] = (trunk-w[:,1])*(1-thigh)
+    for side,joints in enumerate(coordinates(ARM[idx])):
+        mask = x<0 if side==0 else x>=0
+        best = np.full(len(p),np.inf)
+        path = np.zeros(len(p))
+        for part,(a,b) in enumerate(zip(joints,joints[1:])):
+            d = b-a
+            t = np.clip(((p-a)*d).sum(1)/np.dot(d,d),0,1)
+            dist = np.square(p-a-t[:,None]*d).sum(1)
+            use = dist<best
+            best[use] = dist[use]
+            path[use] = part+t[use]
+        if idx==8:
+            path = np.interp(abs(x),[25,72,115,142],[0,1,2,3])
+        hand = fade(path,1.56,2.37)
+        elbow = fade(path,.54,1.50)
+        w[:,3+side] = mask*arm*(1-elbow)
+        w[:,5+side] = mask*arm*(elbow-hand)
+        w[:,7+side] = mask*arm*hand
+        leg = thigh*mask*trunk
+        shin = fade(y,-97,-119)
+        foot = fade(y,-119,-138)
+        w[:,12+side] = leg*(1-shin)
+        w[:,14+side] = leg*(shin-foot)
+        w[:,16+side] = leg*foot
+    return w
+
+
+# The upper and lower eyelids follow the actual depth of each eye socket.
+# Values describe inner/outer endpoints, aperture and slant in plate pixels.
+LENSES = {
+    1:[(437,516,49,43,45,11),(637,518,50,43,45,-11)],
+    2:[(290,270,34,31,31,0),(454,270,34,31,31,0)],
+    3:[(903,275,38,37,35,2),(1058,258,39,36,36,-2)],
+    4:[(1498,261,35,33,32,1),(1634,254,37,33,33,-2)],
+    5:[(214,223,27,15,19,4),(351,223,27,15,19,-4)],
+    6:[(765,302,29,38,38,2),(895,299,28,37,37,-2)],
+    7:[(1340,253,65,53,54,0)],
+    8:[(1846,246,37,26,31,9),(1965,246,37,26,31,-9)]
+}
+# Small swatches of nearby brow fur, tinted lenses or fabric.
+SWATCH = {1:(530,438,27,26),2:(372,243,24,13),3:(974,219,34,18),4:(1600,232,15,19),
+          5:(216,199,12,7),6:(829,283,26,29),7:(1341,185,20,7),8:(1907,216,18,23)}
+
+
+def eyelids(p,f):
+    tree = BVHTree.FromPolygons(p.tolist(),f.tolist(),all_triangles=True)
+    size = Image.open(RES/'companions'/f'coat_{atlas}.png').size
+    a,b,sw,sh = SWATCH[idx]
+    s = np.linspace(-1,1,35)[None,:]
+    # The extra two rows create a solid fine lash line at the meeting edge.
+    t = np.r_[np.linspace(0,.88,10),.93,.965,.99,1.][:,None]
+    arc = np.sqrt(1-s*s)
+    result = []
+    for factor in [0,.50,1.]:
+        positions,uvs,colors,triangles = [],[],[],[]
+        count = 0
+        for h,k,rx,up,down,slope in LENSES[idx]:
+            for upper in [True,False]:
+                edge = k+slope*s+(-up if upper else down)*arc
+                closed = k+slope*s*.23+arc*(down*.19-2.1*s*s)
+                u = h+rx*s+0*t
+                v = edge+(closed-edge)*t*factor
+                pos = coordinates(vec(u,v,0)).reshape(-1,3)
+                for vertex in pos:
+                    hit = tree.ray_cast((vertex[0],vertex[1],180),(0,0,-1))[0]
+                    assert hit is not None, (idx,h,k,vertex)
+                    vertex[2] = hit.z+(.95 if upper else .67)+factor*.29
+                rgb = np.zeros((*v.shape,3))+255
+                rgb *= (.94+.06*np.cos(t*3.14))[...,None]
+                rgb *= 1-(.94 if upper else .56)*fade(t,.89,.975)[...,None]
+                rgb *= 1-.10*abs(s)[...,None]
+                if idx==5:
+                    rgb *= .50
+                uv = vec(a+sw*s+0*t,b+sh*(t-.5),0)[...,:2]/size
+                uvs.append(uv.reshape(-1,2))
+                colors.append(rgb.reshape(-1,3))
+                positions.append(pos)
+                q = grid(v[...,None],False)
+                triangles.extend([q[:,[0,1,2]]+count,q[:,[0,2,3]]+count])
+                count += len(pos)
+        q = np.vstack(positions)
+        result.append((q,np.vstack(triangles),np.tile([0,0,1],(count,1)),np.vstack(uvs),np.vstack(colors)))
+    return result
+
+
+# A short deterministic performance library. Matrices are exported in model
+# space so the phone only interpolates neighbouring samples at display time.
+CLIPS = [('breathe',1.94),('greet',1.58),('hop',1.08),('signature',1.57),
+         ('turn',1.),('blink',.24),('arrive',.78)]
+
+
+def perform(clip,t,rest):
+    from math import sin,cos,pi
+    from scipy.spatial.transform import Rotation
+    def ramp(a,b):
+        q = max(0,min(1,(t-a)/(b-a)))
+        return q*q*(3-2*q)
+    def beat(a,b,c,d):
+        return ramp(a,b)*(1-ramp(c,d))
+    def bell(a,b,c):
+        return beat(a,b,b,c)
+    def shut(center,duration):
+        u = (t-center)/duration
+        q = max(0,min(1,(u+.41)/.36)) if u<0 else max(0,min(1,(.59-u)/.53))
+        return q*q*(3-2*q)
+    move = np.zeros_like(rest)
+    angle = np.zeros_like(rest)
+    scale3 = np.ones_like(rest)
+    eyes = jump = bend = shift = twist = dip = roll = look = 0.
+    wing = idx==8
+    afloat = idx in (6,8)
+    hand = 0 if idx in (2,4) else 1
+    sign = -1 if hand==0 else 1
+    breathe = sin(pi*t)**2
+    # Each pair moves along different time curves. The elbow and wrist
+    # reach their extremes after the shoulder starts settling.
+    if clip=='turn':
+        u = 2*t-1
+        look,twist,shift = .285*u,.174*u,3.8*u
+        roll = -.064*u
+        angle[3:5,0] = [-.12*u,.12*u]
+        angle[5:7,1] = .16*u
+        angle[10,2] = -.21*u
+        angle[11,2] = .13*u
+        breathe = 0
+    elif clip=='blink':
+        eyes = shut(.5,.98)
+        breathe = 0
+    elif clip=='breathe':
+        eyes = shut(.53,.121)
+        dip = .033*bell(.42,.52,.69)-.024*breathe
+        look = .055*bell(.08,.3,.88)
+        angle[5:7,0] = -.041*breathe
+        angle[9,1] = .15*breathe
+        angle[10,2] = .20*bell(.23,.63,1)
+        if afloat:
+            jump = 7*breathe
+    elif clip in ('hop','arrive'):
+        arrive = clip=='arrive'
+        # Ballistic flight between take-off and contact, with ankle, knee
+        # and hip flexion before take-off and again on landing.
+        a = 0 if arrive else .255
+        b = .61 if arrive else .692
+        flight = max(0,min(1,(t-a)/(b-a)))
+        parabola = 4*flight*(1-flight)
+        jump = (18 if arrive else 23)*parabola
+        crouch = 0 if arrive else bell(0,.149,a)
+        compress = bell(b,b+.078,b+.23)
+        bend = 7.2*crouch+6.0*compress
+        dip = .126*crouch-.09*parabola+.134*bell(b-.025,b+.12,1)
+        eyes = max(shut(b+.04,.206),0 if arrive else shut(.13,.18))
+        for side,s in enumerate([-1,1]):
+            angle[3+side,2] = s*(.26*parabola-.09*crouch)
+            angle[5+side,0] = -.35*parabola+.13*compress
+            angle[7+side,2] = -.22*s*bell(a+.11,b-.07,b+.11)
+            angle[12+side,0] = -.22*parabola
+            angle[14+side,0] = .48*parabola
+            angle[16+side,0] = .17*parabola
+        angle[11,2] = .19*bell(b-.08,b+.07,1)
+        angle[10,0] = -.31*bell(a+.07,(a+b)*.5,b+.1)
+    elif clip=='greet':
+        prep = bell(0,.117,.26)
+        raise_arm = beat(.096,.33,.686,.905)
+        fore = beat(.157,.382,.705,.95)
+        salute = beat(.209,.404,.749,.988)
+        wag = sin(2*pi*(t-.32)*4.45)*beat(.268,.423,.692,.844)
+        follow = sin(2*pi*(t-.36)*4.45)*beat(.316,.447,.704,.874)
+        eyes = shut(.178,.14)
+        shift = sign*(-3*prep+4.6*raise_arm)
+        twist = sign*(.10*prep-.15*raise_arm)
+        bend = 4.6*prep+2.9*bell(.783,.887,1)
+        dip = .089*prep-.048*fore+.062*bell(.718,.824,1)
+        roll = -sign*.096*beat(.11,.4,.59,.964)
+        look = sign*.13*beat(.163,.382,.703,.945)
+        # For the two already raised paws, make the palm approach the
+        # camera. For the resting paws bend the elbow out of the image plane.
+        reach = [0,.34,.066,.31,.16,.24,.10,.14,.13][idx]
+        flex = [0,.48,.19,.46,.17,.50,.19,.42,.16][idx]
+        angle[3+hand] = [-.16*raise_arm,-sign*.18*raise_arm,sign*(reach*raise_arm-.07*prep)]
+        angle[5+hand] = [-flex*fore-.071*wag,-sign*.19*fore,sign*(.24*fore+.136*wag)]
+        angle[7+hand] = [.21*salute+.16*follow,-sign*.30*follow,sign*(.13*salute+.34*follow)]
+        angle[3+(1-hand),2] = -sign*.057*fore
+        angle[10,2] = .17*bell(.17,.59,.983)
+        angle[11,2] = -.104*bell(.26,.47,.82)
+        if afloat:
+            jump = 9*fore
+    elif clip=='signature':
+        a = bell(0,.236,.55)
+        b = bell(.31,.57,.85)
+        c = bell(.58,.76,1)
+        eyes = shut(.69,.14)
+        if idx==1:  # a chin lift, tug of the lapel and a tail flick
+            look,roll,dip = .14*a-.135*b,-.098*b,.08*a-.122*b+.066*c
+            angle[5,0],angle[7,1] = -.19*b,.26*b
+            angle[9,2],angle[10,2] = .105*a-.082*b,.21*b-.16*c
+            angle[11,2] = .134*c
+        elif idx==2:
+            dip,roll = .097*a-.091*b+.081*c,-.107*b
+            angle[5,1],angle[7,2] = .34*b,.25*a-.30*b+.23*c
+            angle[9,2],angle[10,2] = .15*b,.29*c
+        elif idx==3:
+            dip,roll,twist = .153*(a+b+c),.09*a-.11*b+.06*c,.115*(a-b)
+            bend = 4*(a+b+c)
+            angle[6,0] = -.32*(a+b)
+            angle[8,2] = .33*(a-b+c)
+            angle[5,2] = .08*(a-b)
+        elif idx==4:
+            twist,look,dip = -.167*a+.13*b,.133*a-.18*b,.11*b
+            angle[5,1],angle[7,0] = .24*a,.32*b
+            angle[9,1],angle[10,2] = .25*(a-b),.26*(b-c)
+        elif idx==5:
+            shift,twist,roll = 5*(a-b),.15*(b-a),.143*b
+            dip = .134*a-.124*b
+            angle[6,0],angle[8,2] = -.39*b,.37*c
+        elif idx==6:
+            jump,look,roll = 16*breathe,.2*(a-b),.14*b
+            angle[5,2],angle[6,2] = -.28*a,.36*b
+            angle[7,1],angle[8,1] = .48*b,-.4*c
+        elif idx==7:
+            roll,dip,look = .163*a,.17*b,-.139*a+.103*c
+            eyes = max(shut(.25,.161),shut(.53,.156))
+            angle[5,2],angle[8,0] = .085*b,.31*c
+        else:
+            jump,roll,look = 19*breathe,.08*b,.13*(a-b)
+    if wing and clip not in ('blink','turn'):
+        for side,s in enumerate([-1,1]):
+            for j,lag in enumerate([0,.053,.105]):
+                angle[3+2*j+side] = [0,s*.33*sin(5*pi*(t-lag))*breathe,
+                                    s*(.135+.09*sin(5*pi*(t-lag)))*breathe]
+    if idx==3:
+        angle[[3,5,7]] *= .33
+    if idx in (1,5,7):
+        angle[3] *= .48
+    if idx in (2,4):
+        angle[4] *= .57
+    # Foot contacts are locked in world space. Re-solve the two leg
+    # segments for each pelvis position, preserving the knee's bend plane.
+    move[0] = (shift, jump-bend, .22*bend)
+    angle[1] = [.007*breathe,twist,.012*shift]
+    scale3[1] += [.014*breathe,.018*breathe,.027*breathe]
+    angle[2] = [dip,look,roll]
+    frames = []
+    for i,parent in enumerate(PARENTS):
+        local = np.eye(4)
+        local[:3,:3] = Rotation.from_euler('xyz',angle[i]).as_matrix()@np.diag(scale3[i])
+        local[:3,3] = rest[i]-local[:3,:3]@rest[i]+move[i]
+        frames.append(frames[parent]@local if parent>=0 else local)
+    if not afloat and jump<=.001:
+        for side in [0,1]:
+            hip,knee,ankle = rest[[12+side,14+side,16+side]]
+            newhip = hip+move[0]
+            axis = ankle-newhip
+            length = np.linalg.norm(axis)
+            axis /= length
+            l1,l2 = np.linalg.norm(knee-hip),np.linalg.norm(ankle-knee)
+            proj = (l1*l1-l2*l2+length*length)/(2*length)
+            forward = knee-hip-np.dot(knee-hip,unit(ankle-hip))*unit(ankle-hip)
+            heading = unit(forward-axis*np.dot(forward,axis))
+            next_knee = newhip+proj*axis+heading*np.sqrt(max(l1*l1-proj*proj,0))
+            for bone,o,end,start,finish in [(12+side,hip,knee,newhip,next_knee),
+                                            (14+side,knee,ankle,next_knee,ankle)]:
+                source = unit(end-o)
+                target = unit(finish-start)
+                cross = np.cross(source,target)
+                r = Rotation.from_quat([*cross,1+np.dot(source,target)]).as_matrix()
+                frames[bone][:3,:3] = r
+                frames[bone][:3,3] = start-r@o
+            frames[16+side] = np.eye(4)
+    return np.array(frames),eyes
+
+
+def performances():
+    rest = pivots()
+    tracks = []
+    samples = [int(np.ceil(length*48))+1 for _,length in CLIPS]
+    for count,(clip,_) in zip(samples,CLIPS):
+        for t in np.linspace(0,1,count):
+            matrix,shut = perform(clip,t,rest)
+            tracks.extend([np.array([[shut,0,0,0]]),matrix[:,:3].reshape(-1,4)])
+    data = np.vstack([[len(BONES),*samples[:3]],samples[3:],*tracks]).astype('<f4')
+    assert np.isfinite(data).all()
+    return data.tobytes()
 
 def paint_weights(p):
     x,y,z = p.T
@@ -418,19 +753,7 @@ def paint_weights(p):
         arm = np.maximum(wing,arm*.29)
     head = head*(1-arm)*(1-tail)
     arm *= (1-tail)
-    blink = np.zeros_like(x)
-    for h,k in (eyeL,eyeR):
-        r = np.hypot((u-h)/(radius*1.35),(v-k)/(radius*1.09))
-        blink = np.maximum(blink,fade(r,1.55,.68)*fade(z,15,41))
-    if idx in (2,5):
-        blink *= .17  # keep the rims of the glasses rigid
-    crest = fade(y,82,124)*fade(abs(x),80,42)
-    if idx in (3,6):
-        crest *= .13
-    blink *= 1-crest
-    return np.column_stack([np.maximum(0,1-head-arm-tail),head*(1-crest-blink),
-                            arm*(x<0),arm*(x>=0),tail,head*blink,head*crest])
-
+    return limb_weights(p,arm,tail,head)
 
 def wings():
     """Loft Echo's pleated membranes around the metacarpal ridges."""
@@ -551,7 +874,8 @@ def add(kind,p,f,n,uv,c,weights):
 
 
 def export():
-    buf = bytearray(b'MCM4')
+    anim = performances()
+    buf = bytearray(b'MCM5'+struct.pack('<I',len(anim))+anim)
     for kind,p,f,n,uv,c,weights in pieces:
         assert len(p)<65536 and f.max()<len(p) and np.all(np.isfinite(p))
         palette = np.argsort(-weights,axis=1)[:,:4]
@@ -565,17 +889,23 @@ def export():
         buf.extend(struct.pack('<BBHI',SKIN,kind,len(p),f.size))
         buf.extend(data.tobytes())
         buf.extend(f.astype('<u2').tobytes())
+    for stage,(p,f,n,uv,c) in enumerate(layers,11):
+        header = struct.pack('<BBHI',stage,1,len(p),f.size)
+        geometry = np.column_stack([p,n,uv]).astype('<f4').view('u1')
+        color = np.column_stack([c,np.full(len(p),255)]).clip(0,255)
+        buf.extend(header)
+        buf.extend(np.column_stack([geometry,color]).astype('u1').tobytes())
+        buf.extend(f.astype('<u2').tobytes())
     out = RES/'companions'/f'marco_companion_{idx}.mesh.b64'
     out.write_bytes(base64.encodebytes(zlib.compress(buf,9)))
     print(NAMES[idx],sum(len(part[2]) for part in pieces),'triangles',out.stat().st_size,'bytes',flush=True)
 
 
 def make(i,save=False):
-    global idx,atlas,cx,cy,eyeL,eyeR,radius,scale,cage,pieces,pivot
+    global idx,atlas,cx,cy,eyeL,eyeR,radius,scale,cage,pieces,layers
     idx = i
     atlas,cx,cy,h,eyeL,eyeR,radius = FRAMES[i]
     scale = (254 if i==8 else 289 if i==6 else 306)/h
-    pivot = PIVOT[i]
     cage,pieces = [],[]
     bpy.ops.wm.read_factory_settings(use_empty=True)
     anatomy()
@@ -585,7 +915,15 @@ def make(i,save=False):
             f = np.vstack([f,faces+len(p)])
             p,n = np.vstack([p,membrane]),np.vstack([n,normals])
     uv,front,sample = projection(p,f,n)
+    layers = eyelids(p,f)
     weights = paint_weights(p)
+    # Relax across mesh neighbours, never through empty space between the
+    # hand and cheek, or across the gap between two legs.
+    adjacency = coo_matrix((np.ones(f.size),(f.ravel(),f[:,[1,2,0]].ravel())),shape=(len(p),len(p))).tocsr()
+    adjacency = adjacency+adjacency.T
+    degree = np.maximum(1,np.asarray(adjacency.sum(axis=1)))
+    for _ in range(7):
+        weights = .43*weights+.57*(adjacency@weights)/degree
     c = dye(p,n,sample)
     add(1,p,f[front],n,uv,np.full_like(p,255),weights)
     add(MATTE,p,f[~front],n,uv,c,weights)
@@ -625,17 +963,20 @@ def save_studio():
     arm.name = NAMES[idx]
     bones = arm.data.edit_bones
     bones.remove(bones[0])
-    eye_y = (cy-(eyeL[1]+eyeR[1])/2)*scale
-    for i,(x,y,parent) in enumerate([(0,-135,None),(0,-4,0),(-pivot,-19,0),(pivot,-19,0),
-                                       (29,-89,0),(0,eye_y,1),(0,84,1)]):
+    rest = pivots()
+    for i,parent in enumerate(PARENTS):
         bone = bones.new(BONES[i])
-        bone.head, bone.tail = (x,0,y),(x,0,y+30)
-        if parent is not None:
+        bone.head = blender(rest[i])
+        bone.tail = blender(rest[i])+[0,0,20]
+        if parent>=0:
             bone.parent = bones[BONES[parent]]
     bpy.ops.object.mode_set(mode='OBJECT')
     arm.display_type = 'WIRE'
-    for kind,p,f,n,uv,c,weights in pieces:
-        name = {0:'Undercoat',1:'Costume',3:'Groom'}[kind]
+    p,f,n,uv,c = layers[0]
+    lid_weights = np.zeros((len(p),len(BONES)))
+    lid_weights[:,2] = 1
+    for kind,p,f,n,uv,c,weights in pieces+[(4,p,f,n,uv,c,lid_weights)]:
+        name = {0:'Undercoat',1:'Costume',3:'Groom',4:'Blink'}[kind]
         obj = mesh_object(name,p,f)
         mesh = obj.data
         mesh.polygons.foreach_set('use_smooth',np.ones(len(f),dtype=bool))
@@ -643,7 +984,7 @@ def save_studio():
         mat = bpy.data.materials.new(name)
         mat.use_nodes = True
         nodes,link = mat.node_tree.nodes,mat.node_tree.links.new
-        if kind==1:
+        if kind in (1,4):
             tex = nodes.new('ShaderNodeTexImage')
             tex.image = bpy.data.images.load(str(RES/'companions'/f'coat_{atlas}.png'))
             tex.image.pack()
@@ -653,7 +994,24 @@ def save_studio():
             mesh.uv_layers.new(name='Wardrobe').data.foreach_set('uv',mapped.astype('f').ravel())
             shader = nodes.new('ShaderNodeEmission')
             shader.location = (-200,340)
-            link(tex.outputs['Color'],shader.inputs['Color'])
+            surface = tex.outputs['Color']
+            if kind==4:
+                layer = mesh.color_attributes.new(name='Lash',type='FLOAT_COLOR',domain='POINT')
+                layer.data.foreach_set('color',np.column_stack([(c/255)**2.2,np.ones(len(c))]).astype('f').ravel())
+                tint = nodes.new('ShaderNodeVertexColor')
+                tint.layer_name = 'Lash'
+                mult = nodes.new('ShaderNodeMixRGB')
+                mult.blend_type = 'MULTIPLY'
+                mult.inputs[0].default_value = 1.
+                link(surface,mult.inputs[1])
+                link(tint.outputs['Color'],mult.inputs[2])
+                surface = mult.outputs[0]
+                obj.shape_key_add(name='Open')
+                half = obj.shape_key_add(name='Lower')
+                shut = obj.shape_key_add(name='Shut')
+                for shape,data in zip([half,shut],layers[1:]):
+                    shape.data.foreach_set('co',blender(data[0]).astype('f').ravel())
+            link(surface,shader.inputs['Color'])
             link(shader.outputs[0],nodes['Material Output'].inputs['Surface'])
         else:
             layer = mesh.color_attributes.new(name='Dye',type='FLOAT_COLOR',domain='POINT')
@@ -676,21 +1034,33 @@ def save_studio():
                     group.add(np.flatnonzero(strength==q).tolist(),float(q/255),'REPLACE')
         obj.parent = arm
         obj.modifiers.new('Deform','ARMATURE').object = arm
-    scene.frame_start, scene.frame_end = 1,72
-    scene.render.fps = 24
-    for i in range(0,73,3):
-        t = pi*i/72
-        reach = np.sin(t)**2
-        beat = reach*np.sin(6*t)
-        paw = .26*reach+.14*beat
-        a = paw if idx in (2,4,8) else .032*beat
-        b = paw if idx not in (2,4) else .035*beat
-        for key,angles in zip(BONES,[(0,.135*np.sin(2*t),0),(.068*beat,.19*np.sin(2*t),.10*reach),
-                                      (0,0,a),(0,0,-b),(0,0,.15*beat),(0,0,0),(0,0,-.097*beat)]):
-            joint = arm.pose.bones[key]
-            joint.rotation_mode = 'XYZ'
-            joint.rotation_euler = angles
-            joint.keyframe_insert(data_path='rotation_euler',frame=i+1)
+    from mathutils import Matrix
+    convert = np.array([[1,0,0,0],[0,0,-1,0],[0,1,0,0],[0,0,0,1.]])
+    scene.render.fps = 48
+    frame = 1
+    # Bake local transforms to the same hierarchy with the same binding
+    # matrices as the app. Keep every action available on the timeline.
+    for clip,duration in CLIPS:
+        scene.timeline_markers.new(clip,frame=frame)
+        count = int(np.ceil(duration*48))
+        for q in [*range(0,count,2),count]:
+            motion,blink = perform(clip,q/count,rest)
+            for j,name in enumerate(BONES):
+                pose = arm.pose.bones[name]
+                bind = arm.data.bones[name].matrix_local
+                world_pose = Matrix(convert@motion[j]@convert.T)
+                if PARENTS[j]>=0:
+                    parent_pose = Matrix(convert@motion[PARENTS[j]]@convert.T)
+                    world_pose = parent_pose.inverted()@world_pose
+                pose.matrix_basis = bind.inverted()@world_pose@bind
+                for key in ['location','rotation_quaternion','scale']:
+                    pose.keyframe_insert(data_path=key,frame=frame+q)
+            half.value = 1-abs(2*blink-1)
+            shut.value = max(0,2*blink-1)
+            for control in [half,shut]:
+                control.keyframe_insert(data_path='value',frame=frame+q)
+        frame += count+6
+    scene.frame_start,scene.frame_end = 1,frame-6
     scene.frame_set(1)
     focus(arm)
     bpy.ops.wm.save_as_mainfile(filepath=str(STUDIO/f'{idx}_{NAMES[idx]}.blend'),compress=True)

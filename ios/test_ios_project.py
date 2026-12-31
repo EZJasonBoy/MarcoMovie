@@ -315,6 +315,21 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             plate = prepare_ios.ASSETS_DIR / f"marco_coat_{index}.imageset" / f"coat_{index}.png"
             self.assertTrue(plate.read_bytes().startswith(b"\x89PNG"))
 
+    def test_motion_library_validation_and_lid_topology(self) -> None:
+        # A small two-frame clip for every control, plus three matching lid meshes.
+        animation = struct.pack("<8f", 18, *([2] * 7)) + bytes(14 * 55 * 16)
+        prefix = b"MCM5" + struct.pack("<I", len(animation)) + animation
+        def lid(stage, count=3):
+            return struct.pack("<BBHI", stage, 1, count, 3) + bytes(36*count) + struct.pack("<3H", 0, 1, 2)
+        eyes = lid(11) + lid(12) + lid(13)
+        mesh = prepare_ios._scenekit_mesh(prefix + eyes)
+        self.assertEqual(mesh[:len(prefix)], prefix)
+        self.assertEqual(len(mesh), len(prefix) + 3*(8+3*48+6))
+        for bad in (prefix + lid(11), prefix + lid(13), prefix + lid(11) + lid(12,4) + lid(13),
+                    prefix[:8] + bytes(32) + prefix[40:] + eyes, prefix[:32]):
+            with self.assertRaises(ValueError):
+                prepare_ios._scenekit_mesh(bad)
+
     def test_light_simulator_prepare_and_synced_assets(self) -> None:
         self.assertEqual(self.light_summary["mode"], "light-simulator")
         self.assertEqual(self.light_summary["enabled_macros"], [])

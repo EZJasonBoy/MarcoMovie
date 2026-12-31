@@ -2,6 +2,7 @@
 
 import MarcoIOSCore
 import SceneKit
+import simd
 import UIKit
 
 /// A transparent, on-demand stage. Only visible motion uses a display link.
@@ -27,12 +28,12 @@ final class MarcoMascotView: UIView {
         var duration: Double {
             switch self {
             case .open: return 0.72
-            case .arrive: return 0.57
+            case .arrive: return 0.78
             case .blink: return 0.22
             case .settle: return 0.42
-            case .hop: return 0.81
-            case .breathe: return 1.52
-            default: return 1.13
+            case .hop: return 1.08
+            case .breathe: return 1.94
+            default: return 1.58
             }
         }
     }
@@ -155,9 +156,9 @@ final class MarcoMascotView: UIView {
     }
 
     #if targetEnvironment(simulator)
-    func sampleGreetingForTesting() -> UIImage {
+    func sampleGreetingForTesting(blink: Bool = false) -> UIImage {
         stopMotion()
-        rig?.pose(.greet, 0.47, drag: 0)
+        rig?.pose(blink ? .blink : .greet, blink ? 0.5 : 0.47, drag: 0)
         let image = stage.snapshot()
         stopMotion()
         return image
@@ -255,59 +256,72 @@ final class MarcoMascotView: UIView {
 private final class CompanionRig {
     let index: Int
     let root = SCNNode()
-    private let head = SCNNode()
-    private let left = SCNNode(), right = SCNNode()
-    private let earL = SCNNode(), earR = SCNNode()
-    private let hair = SCNNode(), lids = SCNNode(), tail = SCNNode(), sparks = SCNNode()
+    private let head = SCNNode(), left = SCNNode(), right = SCNNode()
+    private let lids = SCNNode(), sparks = SCNNode()
+    private var articulations: [SCNNode] = []
+    private var motionData: [SIMD4<Float>] = []
+    private var ranges: [Range<Int>] = []
+    private var eyelidSurface: SCNNode?
+    private let eyelidShapes = SCNMorpher()
 
     init(index: Int) {
         self.index = index
-        // Eye, shoulder and skull pivots match the Blender armatures.
-        let skeleton = SCNNode()
-        root.addChildNode(skeleton)
-        root.addChildNode(sparks)
-        func anchored(_ control: SCNNode, _ x: Float, _ y: Float, parent: SCNNode? = nil) -> SCNNode {
-            (parent ?? skeleton).addChildNode(control)
-            control.position = SCNVector3(x, y, 0)
-            let bone = SCNNode()
-            control.addChildNode(bone)
-            bone.position = SCNVector3(-x, -y, 0)
-            return bone
-        }
-        let skull = anchored(head, 0, index == 0 ? 33 : -4)
-        let shoulders: [Float] = [41, 36, 34, 36, 37, 34, 68, 38, 32]
-        let shoulderL = anchored(left, -shoulders[index], index == 0 ? -46 : -19)
-        let shoulderR = anchored(right, shoulders[index], index == 0 ? -46 : -19)
-        let eyeHeights: [Float] = [-34, 53, 51, 53, 56, 65, 26, 44, 38]
-        let eyes = anchored(lids, 0, eyeHeights[index], parent: skull)
-        let tuft = anchored(hair, 0, 84, parent: skull)
-        let brush = anchored(tail, 29, -89)
-        let joints = [root, skull, shoulderL, shoulderR, earL, earR, tuft, eyes, brush, sparks]
-        for node in [earL, earR] { skull.addChildNode(node) }
-        func pin(_ node: SCNNode, _ x: Float, _ y: Float) {
-            node.pivot = SCNMatrix4MakeTranslation(x, y, 0)
-            node.position = SCNVector3(x, y, 0)
-        }
-        pin(earL, -65, 61)
-        pin(earR, 65, 61)
-        pin(sparks, 0, 37)
         guard let data = NSDataAsset(name: "marco_companion_\(index)")?.data else {
             assertionFailure("Missing bundled companion mesh")
             return
         }
-        load(data, joints: joints, skeleton: skeleton)
+        let skeleton = SCNNode()
+        root.addChildNode(skeleton)
+        if index == 0 {
+            guard data.starts(with: "MCM3".utf8) else { return }
+            let joints = [root, head, left, right, SCNNode(), SCNNode(), SCNNode(), lids, SCNNode(), sparks]
+            let controls: [(SCNNode, Float, Float)] = [
+                (head, 0, 33), (left, -41, -46), (right, 41, -46), (lids, 0, -34), (sparks, 0, 37)
+            ]
+            for (node, x, y) in controls {
+                node.pivot = SCNMatrix4MakeTranslation(x, y, 0)
+                node.position = SCNVector3(x, y, 0)
+                root.addChildNode(node)
+            }
+            load(data, from: 4, joints: joints, skeleton: skeleton)
+        } else {
+            guard data.count >= 40, data.starts(with: "MCM5".utf8) else { return }
+            let size = data[4..<8].reversed().reduce(0) { $0 * 256 + Int($1) }
+            guard size >= 32, size % 16 == 0, size + 8 < data.count else { return }
+            motionData = Array(repeating: SIMD4<Float>.zero, count: size / 16)
+            _ = motionData.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<(8 + size)) }
+            guard motionData[0].x == 18 else { return }
+            for _ in 0..<18 {
+                // Bone matrices already include the complete parent chain,
+                // including the two-link leg solve for a planted foot.
+                let bone = SCNNode()
+                skeleton.addChildNode(bone)
+                articulations.append(bone)
+            }
+            var start = 0
+            for n in 1...7 {
+                let frames = motionData[n / 4][n % 4]
+                guard (2...240).contains(frames) else { return }
+                let end = start + Int(frames)
+                ranges.append(start..<end)
+                start = end
+            }
+            guard 2 + start * (1 + 3 * articulations.count) == motionData.count else {
+                ranges.removeAll()
+                return
+            }
+            load(data, from: size + 8, joints: [], skeleton: skeleton)
+        }
         pose(.breathe, 0, drag: 0)
     }
 
-    private func load(_ data: Data, joints: [SCNNode], skeleton: SCNNode) {
-        guard data.starts(with: "MCM3".utf8) else { return }
-        // Per-joint batches are already interleaved and indexed. Do not rebuild
-        // the groom on the main thread, or allocate one SceneKit node per hair.
-        let bones = [skeleton, joints[1], joints[2], joints[3], joints[8], joints[7], joints[6]]
+    private func load(_ data: Data, from start: Int, joints: [SCNNode], skeleton: SCNNode) {
+        let bones = articulations
         let atlas = index == 1 ? 0 : (index <= 4 ? 1 : 2)
         let coat = index == 0 ? nil : UIImage(named: "marco_coat_\(atlas)")
         let rest = bones.map { _ in NSValue(scnMatrix4: SCNMatrix4Identity) }
-        var offset = 4
+        var offset = start
+        var lidTargets: [SCNGeometry] = []
         while offset + 8 <= data.count {
             let joint = Int(data[offset]), kind = Int(data[offset + 1])
             let count = Int(data[offset + 2]) + Int(data[offset + 3]) * 256
@@ -317,7 +331,8 @@ private final class CompanionRig {
             let stride = skinned ? 72 : 48
             let end = offset + count * stride
             let next = end + 2 * length
-            guard skinned || joints.indices.contains(joint), count > 0, length % 3 == 0, next <= data.count else { return }
+            let isLid = (11...13).contains(joint) && bones.count == 18
+            guard skinned || isLid || joints.indices.contains(joint), count > 0, length % 3 == 0, next <= data.count else { return }
             let vertices = data.subdata(in: offset..<end)
             func channel(_ semantic: SCNGeometrySource.Semantic, _ size: Int, _ at: Int) -> SCNGeometrySource {
                 return SCNGeometrySource(data: vertices, semantic: semantic, vectorCount: count,
@@ -346,7 +361,20 @@ private final class CompanionRig {
             material.shininess = kind == 5 ? 0.5 : 0.32
             shape.materials = [material]
             let part = SCNNode(geometry: shape)
-            if skinned {
+            if isLid {
+                if joint == 11 {
+                    eyelidSurface = part
+                    part.isHidden = true
+                    bones[2].addChildNode(part)
+                } else {
+                    lidTargets.append(shape)
+                    if joint == 13 {
+                        eyelidShapes.calculationMode = .normalized
+                        eyelidShapes.targets = lidTargets
+                        eyelidSurface?.morpher = eyelidShapes
+                    }
+                }
+            } else if skinned {
                 let weights = channel(.boneWeights, 4, 48)
                 let indices = SCNGeometrySource(data: vertices, semantic: .boneIndices, vectorCount: count,
                     usesFloatComponents: false, componentsPerVector: 4, bytesPerComponent: 2,
@@ -364,134 +392,76 @@ private final class CompanionRig {
     }
 
     func pose(_ motion: MarcoMascotView.Motion, _ t: Float, drag: Float) {
-        let p = t * .pi
-        let envelope = sin(p)
-        let wave = sin(p * 5) * envelope
-        let recoil = sin(p * 4) * envelope
-        var yaw: Float = 0, nod: Float = 0, tilt: Float = 0
-        var lift: Float = 0, squash: Float = 0, cap: Float = 0
-        var armL: Float = 0, armR: Float = 0, flick: Float = 0
-        var blink: Float = 0, burst: Float = 0
-        let isGift = index == 0
-        switch motion {
-        case .breathe:
-            lift = (index == 8 ? 8 : 2) * envelope
-            nod = 0.038 * envelope
-            tilt = 0.042 * envelope
-            armR = 0.10 * envelope
-            cap = isGift ? 5 * envelope : 0
-            blink = max(0, 1 - abs(t - 0.66) * 15)
-            flick = 0.09 * recoil
-        case .greet:
-            armR = 1.28 * envelope + wave * 0.24
-            armL = 0.18 * envelope
-            tilt = 0.16 * envelope
-            yaw = 0.13 * recoil
-            lift = 5 * envelope
-            flick = 0.17 * wave
-        case .hop:
-            squash = 0.09 * recoil
-            lift = 19 * max(0, sin((t - 0.19) * 5.4))
-            tilt = 0.1 * wave
-            armR = 0.96 * envelope
-            armL = armR
-            flick = 0.22 * recoil
-        case .signature:
-            switch index {
-            case 1: // Pop up twice with a delayed landing.
-                lift = 16 * abs(sin(2 * p)) * envelope
-                squash = 0.08 * recoil
-                armR = envelope
-                armL = armR
-            case 2:
-                tilt = 0.17 * recoil
-                armL = 1.1 * envelope
-                nod = 0.12 * envelope
-            case 3:
-                nod = 0.14 * wave
-                tilt = 0.16 * envelope
-                armL = -0.44 * envelope
-                armR = armL
-            case 4:
-                armL = 1.05 * envelope - wave * 0.35
-                tilt = 0.17 * wave
-                flick = -0.14 * recoil
-                lift = 12 * envelope
-            case 5:
-                nod = 0.19 * envelope
-                tilt = -0.15 * envelope
-                yaw = 0.18 * wave
-            case 6:
-                lift = 23 * envelope
-                yaw = 0.18 * wave
-                armR = wave
-                armL = wave
-            case 7:
-                nod = 0.14 * recoil
-                tilt = 0.16 * envelope
-                blink = max(0, wave)
-            default:
-                armR = 0.45 * envelope + wave * 0.72
-                armL = armR
-                lift = 17 * envelope
-            }
-        case .settle:
-            yaw = drag * 0.32 * pow(1 - t, 3) * cos(p * 2)
-            tilt = -yaw * 0.34
-            flick = -0.36 * yaw
-            armR = max(0, yaw) * 1.8
-            armL = max(0, -yaw) * 1.8
-        case .blink: blink = envelope
-        case .open:
-            let release = min(1, max(0, (t - 0.45) * 2.1))
-            squash = 0.13 * sin(min(1, t * 2.1) * .pi)
-            tilt = wave * 0.12 - release * 0.34
-            cap = release * 55
-            armR = release * 1.22
-            armL = armR
-            burst = release
-        case .arrive:
-            lift = 14 * envelope
-            squash = 0.1 * recoil
-            armL = 1.2 * envelope
-            armR = armL
-            tilt = 0.12 * recoil
-        }
-        // Limit the excursion of paws resting on the chest. The wing shapes
-        // use both shoulder controls, with the hands held close to the chest.
-        if !isGift {
-            let rangeL: [Float] = [1, 0.10, 0.19, 0.075, 0.36, 0.20, 0.31, 0.08, 0.26]
-            let rangeR: [Float] = [1, 0.24, 0.22, 0.36, 0.12, 0.28, 0.26, 0.26, 0.26]
-            if motion == .greet {
-                if index == 2 || index == 4 { swap(&armL, &armR) }
-                if index == 8 { armL = armR }
-                if index == 6 { armR = wave }
-            }
-            armL *= rangeL[index]
-            armR *= rangeR[index]
-        }
-        let appear: Float = motion == .arrive ? 1 - pow(1 - t, 4) * 0.55 : 1
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
-        root.scale = SCNVector3(appear * (1 + squash * 0.45), appear * (1 - squash), appear)
-        root.position.y = lift - 143 * squash
-        root.eulerAngles.y = yaw * 0.49
-        root.eulerAngles.z = isGift ? 0 : tilt * 0.28
-        head.position.y = (isGift ? 33 : -4) + cap
-        head.eulerAngles = SCNVector3(nod * 0.7, yaw * 0.62, tilt * (isGift ? 0.88 : 0.57))
-        left.eulerAngles = SCNVector3(-0.26 * armL, 0, -armL)
-        right.eulerAngles = SCNVector3(-0.26 * armR, 0, armR)
-        earL.eulerAngles.z = flick
-        earR.eulerAngles.z = -flick
-        hair.eulerAngles.z = -flick * 0.8
-        tail.eulerAngles.z = 0.16 * recoil
-        // Only the present uses a lid overlay. The companions compress their
-        // complete eye geometry around each sculpt's natural eye line.
-        lids.isHidden = isGift && blink < 0.18
-        lids.scale.y = isGift ? max(0.01, blink) : max(0.35, 1 - blink)
-        sparks.isHidden = burst == 0
-        sparks.scale = SCNVector3(burst, burst, 1)
-        sparks.position.y = 37 + 70 * burst
-        SCNTransaction.commit()
+        defer { SCNTransaction.commit() }
+        if index == 0 {
+            poseGift(motion, t, drag)
+            return
+        }
+        guard ranges.count == 7 else { return }
+        let clip: Int
+        var progress = t
+        switch motion {
+        case .breathe: clip = 0
+        case .greet: clip = 1
+        case .hop: clip = 2
+        case .signature: clip = 3
+        case .settle:
+            clip = 4
+            progress = 0.5 + 0.5 * drag * pow(1 - t, 3) * cos(t * .pi * 2)
+        case .blink: clip = 5
+        case .arrive: clip = 6
+        case .open: return
+        }
+        let span = ranges[clip]
+        let sample = max(0, min(1, progress)) * Float(span.count - 1)
+        let base = span.lowerBound + Int(sample)
+        let stride = 1 + 3 * articulations.count
+        let a = 2 + base * stride
+        let b = 2 + min(span.upperBound - 1, base + 1) * stride
+        let mix = sample - Float(Int(sample))
+        func row(_ i: Int) -> SIMD4<Float> {
+            let first = motionData[a + i]
+            return first + (motionData[b + i] - first) * mix
+        }
+        for i in articulations.indices {
+            let j = 1 + 3*i
+            articulations[i].simdTransform = simd_float4x4(
+                row(j), row(j + 1), row(j + 2), SIMD4<Float>(0, 0, 0, 1)
+            ).transpose
+        }
+        let closure = CGFloat(row(0).x)
+        if let eyelidSurface, eyelidShapes.targets.count == 2 {
+            eyelidSurface.isHidden = closure <= 0.002
+            eyelidShapes.setWeight(1 - abs(2 * closure - 1), forTargetAt: 0)
+            eyelidShapes.setWeight(max(0, 2 * closure - 1), forTargetAt: 1)
+        }
+        let appear: Float = motion == .arrive ? 1 - pow(1 - t, 4) * 0.55 : 1
+        root.scale = SCNVector3(appear, appear, appear)
+    }
+
+    private func poseGift(_ motion: MarcoMascotView.Motion, _ t: Float, _ drag: Float) {
+        let p = t * .pi
+        let envelope = sin(p)
+        let wave = sin(5*p)*envelope
+        let release = motion == .open ? min(1, max(0, (t - 0.45) * 2.1)) : 0
+        let squash: Float = motion == .open ? 0.13 * sin(min(1, t * 2.1) * .pi) : 0
+        let yaw: Float = motion == .settle ? drag * 0.32 * pow(1 - t, 3) * cos(p * 2) : 0
+        let blink: Float = motion == .breathe ? max(0, 1 - abs(t - 0.66) * 15) : 0
+        let lidLift: Float = motion == .breathe ? 5 * envelope : 55 * release
+        let arm: Float = motion == .breathe ? 0.10 * envelope : 1.22 * release
+        root.scale = SCNVector3(1 + squash * 0.45, 1 - squash, 1)
+        root.position.y = -143 * squash
+        root.eulerAngles.y = yaw
+        head.position.y = 33 + lidLift
+        head.eulerAngles.z = motion == .open ? wave * 0.12 - release * 0.34 : -yaw * 0.16
+        left.eulerAngles.z = -arm
+        right.eulerAngles.z = arm
+        lids.isHidden = blink < 0.18
+        lids.scale.y = max(0.01, blink)
+        sparks.isHidden = release == 0
+        sparks.scale = SCNVector3(release, release, 1)
+        sparks.position.y = 37 + 70 * release
     }
 }
