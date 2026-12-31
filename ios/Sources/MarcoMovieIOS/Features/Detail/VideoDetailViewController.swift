@@ -4602,13 +4602,14 @@ public final class VideoDetailViewController: UIViewController,
                     break
                 }
             }
-            if match == nil, history.depotFingerprint == nil,
-               let direct = findOrigin(in: store.visibleAvailableSites(), depot: nil),
-               history.originSubscription.isEmpty || options.isEmpty && direct.subscriptionId.isEmpty {
+            if match == nil, history.depotFingerprint == nil, history.originSubscription.isEmpty,
+               let direct = findOrigin(in: store.visibleAvailableSites(), depot: nil) {
                 match = (direct, "")
             }
-            if match == nil, !history.originSubscription.isEmpty || history.depotFingerprint != nil {
+            if match == nil {
                 for option in options where store.sitesInDepotOption(option).isEmpty {
+                    guard !history.originSubscription.isEmpty || history.depotFingerprint != nil ||
+                            history.site.hasSuffix("_" + option.subscriptionId) else { continue }
                     guard !Task.isCancelled, store.isPrivacySpaceUnlocked == space,
                           self?.hasTriggeredAutoResumePlayback == false else { return }
                     let sites = await store.peekSitesInDepotOption(option)

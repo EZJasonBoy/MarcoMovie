@@ -3657,7 +3657,9 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
         guard originSubscription.isEmpty || candidate.subscriptionId == originSubscription,
               !candidate.api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let keys = [candidate.key, candidate.sourceKey, candidate.rawKey].filter { !$0.isEmpty }
-        guard keys.contains(site) || keys.contains(sourceKey) else { return false }
+        let legacy = !candidate.subscriptionId.isEmpty && keys.contains { site == "\($0)_\(candidate.subscriptionId)" }
+        let scoped = CmsSite.parseScopedKey(site).map { keys.contains($0.rawKey) } ?? false
+        guard keys.contains(site) || keys.contains(sourceKey) || legacy || scoped else { return false }
         return sourceApi.isEmpty || candidate.sourceApi == sourceApi || candidate.api == sourceApi
     }
     public var index: Int

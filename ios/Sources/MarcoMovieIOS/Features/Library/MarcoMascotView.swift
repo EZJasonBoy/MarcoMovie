@@ -5,7 +5,7 @@ import SceneKit
 import UIKit
 
 /// A transparent, on-demand stage. Only visible motion uses a display link.
-final class MarcoMascotView: UIView, UIGestureRecognizerDelegate {
+final class MarcoMascotView: UIView {
     private let stage = SCNView(frame: .zero)
     private let camera = SCNCamera()
     private let ground = CAGradientLayer()
@@ -79,7 +79,6 @@ final class MarcoMascotView: UIView, UIGestureRecognizerDelegate {
         illuminate(.omni, UIColor(red: 0.38, green: 0.44, blue: 0.58, alpha: 1), SCNVector3(560, 290, -540))
         addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(react)))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(track(_:)))
-        pan.delegate = self
         pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
         isAccessibilityElement = true
@@ -166,8 +165,10 @@ final class MarcoMascotView: UIView, UIGestureRecognizerDelegate {
         play(UIAccessibility.isReduceMotionEnabled ? .blink : next)
     }
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self else {
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
         let v = pan.velocity(in: self)
         return !isOpening && !UIAccessibility.isReduceMotionEnabled && abs(v.x) > abs(v.y)
     }
