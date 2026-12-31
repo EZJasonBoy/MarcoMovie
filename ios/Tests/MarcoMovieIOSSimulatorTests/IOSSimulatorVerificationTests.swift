@@ -3147,6 +3147,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             let stage = try XCTUnwrap(findSubview(ofType: SCNView.self, in: companion))
             let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
                 .appendingPathComponent("sim-screenshots", isDirectory: true)
+            let store = AppStateStore.shared
+            if store.storage.mascotProgress(config: store.config).starter == nil {
+                XCTAssertEqual(companion.displayedIndex, 0)
+                let gift = stage.snapshot()
+                XCTAssertGreaterThan(countNonBlackPixels(gift), 200)
+                try gift.pngData()?.write(to: directory.appendingPathComponent("\(prefix)_portrait_0.png"))
+                companion.react()
+                companion.react()
+                await settle(seconds: 1.6)
+                let starter = try XCTUnwrap(store.storage.mascotProgress(config: store.config).starter)
+                XCTAssertEqual(companion.accessibilityLabel, UserProfile.presetAvatarDisplayName(for: starter))
+                try await captureWindow(window, filename: "\(prefix)_mine_draw.png", settleSeconds: 0.20)
+            }
+            for key in ["favorites", "history", "media"] {
+                XCTAssertNil(findView(accessibilityIdentifier: "marco.mine.stat." + key, in: mineVC.view))
+            }
             var portraits = Set<Data>()
             for index in 1...8 {
                 companion.configure(index: index)

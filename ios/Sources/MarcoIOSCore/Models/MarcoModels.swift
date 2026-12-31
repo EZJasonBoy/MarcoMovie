@@ -3639,6 +3639,27 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
     public var sourceKey: String
     public var sourceApi: String
     public var sourceExt: String
+    public var depotFingerprint: String?
+
+    public static func fingerprint(_ identifier: String) -> String? {
+        guard identifier.hasPrefix("depot|") || identifier.hasPrefix("sub|") else { return nil }
+        return Data(SHA256.hash(data: Data(identifier.utf8))).base64EncodedString()
+    }
+
+    public var originSubscription: String {
+        subscriptionId.isEmpty ? (CmsSite.parseScopedKey(site)?.subscriptionId ?? "") : subscriptionId
+    }
+
+    /// Concrete, enabled sites only. Never synthesize a site from a saved API:
+    /// that omits the subscription's current headers, parser and extensions.
+    public func matchesOrigin(_ candidate: CmsSite, depotID: String?) -> Bool {
+        if let depotFingerprint, Self.fingerprint(depotID ?? "") != depotFingerprint { return false }
+        guard originSubscription.isEmpty || candidate.subscriptionId == originSubscription,
+              !candidate.api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let keys = [candidate.key, candidate.sourceKey, candidate.rawKey].filter { !$0.isEmpty }
+        guard keys.contains(site) || keys.contains(sourceKey) else { return false }
+        return sourceApi.isEmpty || candidate.sourceApi == sourceApi || candidate.api == sourceApi
+    }
     public var index: Int
     public var position: Int
     public var duration: Int
@@ -3647,7 +3668,7 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, site, title, poster, line, lineId, episode, episodeMediaId
         case audioTrackId, subtitleTrackId, subtitleOffsetMs
-        case subscriptionId, sourceKey, sourceApi, sourceExt
+        case subscriptionId, sourceKey, sourceApi, sourceExt, depotFingerprint
         case index, position, duration, updated
     }
 
@@ -3667,6 +3688,7 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
         sourceKey: String = "",
         sourceApi: String = "",
         sourceExt: String = "",
+        depotIdentifier: String = "",
         index: Int = 0,
         position: Int = 0,
         duration: Int = 0,
@@ -3687,6 +3709,7 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
         self.sourceKey = sourceKey
         self.sourceApi = sourceApi
         self.sourceExt = sourceExt
+        self.depotFingerprint = Self.fingerprint(depotIdentifier)
         self.index = max(0, index)
         self.position = max(0, position)
         self.duration = max(0, duration)
@@ -3721,6 +3744,7 @@ public struct WatchHistoryItem: Codable, Hashable, Identifiable, Sendable {
         self.sourceKey = try c.decodeIfPresent(String.self, forKey: .sourceKey) ?? ""
         self.sourceApi = try c.decodeIfPresent(String.self, forKey: .sourceApi) ?? ""
         self.sourceExt = try c.decodeIfPresent(String.self, forKey: .sourceExt) ?? ""
+        self.depotFingerprint = try c.decodeIfPresent(String.self, forKey: .depotFingerprint)
         self.index = max(0, try c.decodeIfPresent(Int.self, forKey: .index) ?? 0)
         self.position = max(0, try c.decodeIfPresent(Int.self, forKey: .position) ?? 0)
         self.duration = max(0, try c.decodeIfPresent(Int.self, forKey: .duration) ?? 0)

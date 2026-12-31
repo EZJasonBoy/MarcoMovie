@@ -3006,7 +3006,21 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func mascotProgress(config: CmsConfig) -> MascotProgress {
         lock.lock()
         defer { lock.unlock() }
-        return isPrivateSpaceActive ? privateCompanion.privateSnapshot(earned: companionProgress) : publicCompanionLocked(config: config)
+        if isPrivateSpaceActive {
+            return (companionProgress ?? MascotProgress()).snapshot(privateChoice: privateCompanion)
+        }
+        return publicCompanionLocked(config: config).snapshot()
+    }
+
+    public func drawMascot(config: CmsConfig, inPrivateSpace: Bool) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard isPrivateSpaceActive == inPrivateSpace else { return nil }
+        var progress = publicCompanionLocked(config: config)
+        guard progress.starter == nil, let id = progress.drawStarter() else { return nil }
+        companionProgress = progress
+        writeCodableAtomically(progress, to: file("companion.json"))
+        return id
     }
 
     public func chooseMascot(_ id: String, config: CmsConfig, inPrivateSpace: Bool) -> Bool {
@@ -3021,7 +3035,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func recordViewing(_ item: WatchHistoryItem, credits: ViewingCredits, milliseconds: Int,
-                              ending: Date, config: CmsConfig, episodeID: String? = nil) {
+                              ending: Date, config: CmsConfig) {
         lock.lock()
         defer { lock.unlock() }
         guard !isPrivateSpaceActive, isHistoryConfirmedPublic(item, config: config),
@@ -3029,7 +3043,7 @@ public final class IOSStorageManager: @unchecked Sendable {
               isHistoryConfirmedPublic(saved, config: config) else { return }
         guard (1...60_000).contains(milliseconds), !credits.workID.isEmpty, ending.timeIntervalSince1970.isFinite else { return }
         var progress = publicCompanionLocked(config: config)
-        progress.record(milliseconds: milliseconds, work: credits.workID, episode: episodeID)
+        progress.record(milliseconds: milliseconds)
         companionProgress = progress
         writeCodableAtomically(progress, to: file("companion.json"))
         viewingJournal.append(key: viewingKey(saved), credits: credits, milliseconds: milliseconds, ending: ending)

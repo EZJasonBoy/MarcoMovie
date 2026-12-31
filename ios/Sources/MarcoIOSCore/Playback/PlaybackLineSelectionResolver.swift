@@ -213,6 +213,44 @@ public enum PlaybackLineSelectionResolver {
         return nil
     }
 
+    /// Auto-play is stricter than highlighting a suggested row. A missing or
+    /// ambiguous match must never start the first episode of an unrelated line.
+    public static func resumeTarget(in lines: [CmsLine], history: WatchHistoryItem) -> (line: Int, episode: Int)? {
+        func clean(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let id = history.lineId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = clean(history.line)
+        let base = normalizedBaseLineName(name)
+        let episode = clean(history.episode)
+        let media = WatchHistoryItem.normalizeMediaId(history.episodeMediaId)
+        var candidates = lines.indices.filter { !id.isEmpty && lines[$0].id == id }
+        if candidates.isEmpty {
+            candidates = lines.indices.filter { !name.isEmpty && clean(lines[$0].name) == name }
+        }
+        if candidates.isEmpty {
+            candidates = lines.indices.filter {
+                (!id.isEmpty && lines[$0].id.hasPrefix(id + "|")) ||
+                    (!base.isEmpty && normalizedBaseLineName(clean(lines[$0].name)) == base)
+            }
+        }
+        if candidates.isEmpty && id.isEmpty && name.isEmpty { candidates = Array(lines.indices) }
+        var matches: [(line: Int, episode: Int)] = []
+        var byName: [(line: Int, episode: Int)] = []
+        for i in candidates {
+            for (j, ep) in lines[i].episodes.enumerated() where !ep.name.contains("正在展开") {
+                if !media.isEmpty && WatchHistoryItem.mediaIdentityForUrl(ep.url) == media {
+                    matches.append((i, j))
+                }
+                if !episode.isEmpty && clean(ep.name) == episode { byName.append((i, j)) }
+            }
+        }
+        if matches.count == 1 { return matches.first }
+        if byName.count == 1 { return byName.first }
+        guard media.isEmpty, episode.isEmpty, candidates.count == 1, let i = candidates.first,
+              lines[i].episodes.indices.contains(history.index),
+              !lines[i].episodes[history.index].name.contains("正在展开") else { return nil }
+        return (i, history.index)
+    }
+
     /// Locates the watched episode inside `line` using canonical media identity first,
     /// then exact episode title, then bounded episode index.
     public static func resolveHistoryEpisodeIndex(

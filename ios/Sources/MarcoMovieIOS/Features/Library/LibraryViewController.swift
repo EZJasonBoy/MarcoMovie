@@ -418,7 +418,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     private var collectionView: UICollectionView!
 
     init(initial: String, progress: MascotProgress, privateSpace: Bool, onSelect: @escaping (String) -> Bool) {
-        previewID = progress.selected ?? UserProfile.resolvedPunkPresetAvatarId(for: initial)
+        previewID = initial
         self.progress = progress
         self.privateSpace = privateSpace
         self.onSelect = onSelect
@@ -481,8 +481,8 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
             stack.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -24),
-            model.widthAnchor.constraint(equalToConstant: 210),
-            model.heightAnchor.constraint(equalToConstant: 180),
+            model.widthAnchor.constraint(equalToConstant: 236),
+            model.heightAnchor.constraint(equalToConstant: 242),
             collectionView.widthAnchor.constraint(equalTo: stack.widthAnchor),
             collectionView.heightAnchor.constraint(equalToConstant: 200),
             detail.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
@@ -498,15 +498,12 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         name.text = UserProfile.presetAvatarDisplayName(for: previewID)
         model.configure(index: (presets.firstIndex(of: previewID) ?? 0) + 1)
         let minutes = progress.milliseconds / 60_000
-        totals.text = privateSpace ? "仅普通空间的观看可解锁新伙伴" :
-            "已观看 \(minutes / 60) 小时 \(minutes % 60) 分钟 · \(progress.episodes) 集\n每集实看满 1 分钟计入，同一集只计一次"
-        if progress.starter == nil {
-            detail.text = privateSpace ? "在这里可单独选择伙伴，观看记录与普通空间隔离。" :
-                "首次任选一位，确认后其余伙伴随观看时长和集数解锁。"
-        } else if privateSpace {
-            detail.text = selected ? "正在陪你观影" : (unlocked ? "已解锁" : "在普通空间观影后解锁")
-        } else if !unlocked, let goal = progress.goal(for: previewID) {
-            detail.text = "累计观看 \(goal.hours) 小时且看过 \(goal.episodes) 集后解锁"
+        totals.text = privateSpace ? "隐私空间的播放不计入解锁进度" :
+            "已观看 \(minutes / 60) 小时 \(minutes % 60) 分钟"
+        if !unlocked, let hours = progress.hoursRequired(for: previewID) {
+            let remaining = hours * 60 - minutes
+            detail.text = privateSpace ? "在普通空间累计观看 \(hours) 小时解锁" :
+                "累计 \(hours) 小时解锁 · 还差 \(remaining / 60) 小时 \(remaining % 60) 分钟"
         } else {
             detail.text = selected ? "正在陪你观影" : "已解锁，可随时换回"
         }
@@ -520,15 +517,6 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
 
     @objc private func confirmChoice() {
         guard progress.canChoose(previewID), previewID != progress.selected else { return }
-        if progress.starter != nil { commitChoice(); return }
-        let alert = UIAlertController(title: "选择\(name.text ?? "")作为伙伴？",
-            message: privateSpace ? "首次只能选一位。隐私空间的观看不计入解锁进度。" : "首次只能选一位。其他伙伴解锁后，你可以随时切换。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "再看看", style: .cancel))
-        alert.addAction(UIAlertAction(title: "确认选择", style: .default) { [weak self] _ in self?.commitChoice() })
-        present(alert, animated: true)
-    }
-
-    private func commitChoice() {
         if onSelect(previewID) { MarcoHaptics.success() }
         dismiss(animated: true)
     }
@@ -3446,12 +3434,6 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
 private final class MineCompanionCell: UITableViewCell {
     static let reuseIdentifier = "MineCompanionCell"
 
-    enum StatTarget: Int {
-        case favorites = 0
-        case history = 1
-        case mediaLibraries = 2
-    }
-
     private let companion = MarcoMascotView(frame: .zero)
     private let picker = MarcoSecondaryGlassButton(title: "选伙伴", symbolName: "pawprint.fill")
     private let edit = UIButton(type: .system)
@@ -3463,22 +3445,8 @@ private final class MineCompanionCell: UITableViewCell {
 
     var onEdit: (() -> Void)?
 
-    private let statsRowStack = UIStackView()
-    private let favoritesRollingView = MarcoRollingNumberView(
-        font: MarcoTypography.monospacedDigits(size: 17, weight: .bold, textStyle: .headline),
-        textColor: MarcoColors.primaryText
-    )
-    private let historyRollingView = MarcoRollingNumberView(
-        font: MarcoTypography.monospacedDigits(size: 17, weight: .bold, textStyle: .headline),
-        textColor: MarcoColors.primaryText
-    )
-    private let mediaRollingView = MarcoRollingNumberView(
-        font: MarcoTypography.monospacedDigits(size: 17, weight: .bold, textStyle: .headline),
-        textColor: MarcoColors.primaryText
-    )
-
     var onAvatarTapped: (() -> Void)?
-    var onStatTapped: ((StatTarget) -> Void)?
+    private var unopened = true
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -3488,71 +3456,6 @@ private final class MineCompanionCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
-    }
-
-    private func makeStatCapsule(
-        rollingView: MarcoRollingNumberView,
-        caption: String,
-        target: StatTarget,
-        accessibilityId: String
-    ) -> UIControl {
-        let capsule = UIControl()
-        capsule.translatesAutoresizingMaskIntoConstraints = false
-        capsule.backgroundColor = .clear
-        capsule.isAccessibilityElement = true
-        capsule.accessibilityTraits = .button
-        capsule.accessibilityLabel = caption
-        capsule.tag = target.rawValue
-        capsule.accessibilityIdentifier = accessibilityId
-        capsule.addTarget(self, action: #selector(handleStatTouchDown(_:)), for: [.touchDown, .touchDragEnter])
-        capsule.addTarget(self, action: #selector(handleStatTouchUp(_:)), for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
-        capsule.addTarget(self, action: #selector(handleStatTapped(_:)), for: .touchUpInside)
-
-        rollingView.translatesAutoresizingMaskIntoConstraints = false
-        rollingView.isUserInteractionEnabled = false
-        rollingView.setValue(0, suffix: "", animated: false)
-
-        let captionLabel = UILabel()
-        captionLabel.translatesAutoresizingMaskIntoConstraints = false
-        captionLabel.isUserInteractionEnabled = false
-        captionLabel.font = UIFont.systemFont(ofSize: 11, weight: .medium)
-        captionLabel.textColor = MarcoColors.secondaryText
-        captionLabel.textAlignment = .center
-        captionLabel.numberOfLines = 1
-        captionLabel.text = caption
-
-        let col = UIStackView(arrangedSubviews: [rollingView, captionLabel])
-        col.translatesAutoresizingMaskIntoConstraints = false
-        col.isUserInteractionEnabled = false
-        col.axis = .vertical
-        col.spacing = 2
-        col.alignment = .center
-        capsule.addSubview(col)
-
-        let minH = capsule.heightAnchor.constraint(greaterThanOrEqualToConstant: 56)
-        minH.priority = UILayoutPriority(999)
-        let prefH = capsule.heightAnchor.constraint(equalToConstant: 56)
-        prefH.priority = .defaultHigh
-        let colTop = col.topAnchor.constraint(greaterThanOrEqualTo: capsule.topAnchor, constant: 6)
-        colTop.priority = UILayoutPriority(999)
-        let colBottom = col.bottomAnchor.constraint(lessThanOrEqualTo: capsule.bottomAnchor, constant: -6)
-        colBottom.priority = UILayoutPriority(999)
-        let colLead = col.leadingAnchor.constraint(greaterThanOrEqualTo: capsule.leadingAnchor, constant: 6)
-        colLead.priority = UILayoutPriority(999)
-        let colTrail = col.trailingAnchor.constraint(lessThanOrEqualTo: capsule.trailingAnchor, constant: -6)
-        colTrail.priority = UILayoutPriority(999)
-
-        NSLayoutConstraint.activate([
-            minH,
-            prefH,
-            colTop,
-            colBottom,
-            col.centerXAnchor.constraint(equalTo: capsule.centerXAnchor),
-            col.centerYAnchor.constraint(equalTo: capsule.centerYAnchor),
-            colLead,
-            colTrail,
-        ])
-        return capsule
     }
 
     private func setup() {
@@ -3567,17 +3470,21 @@ private final class MineCompanionCell: UITableViewCell {
 
         greetingLabel.accessibilityIdentifier = "marco.mine.greeting_label"
         greetingLabel.textColor = MarcoColors.accentTint
-        greetingLabel.font = .preferredFont(forTextStyle: .subheadline)
+        greetingLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: 22, weight: .semibold))
+        greetingLabel.numberOfLines = 0
+        companion.onOpen = { [weak self] in self?.handleAvatarTap() }
         greetingIconView.contentMode = .scaleAspectFit
         greetingIconView.setContentHuggingPriority(.required, for: .horizontal)
         let greetingRow = UIStackView(arrangedSubviews: [greetingIconView, greetingLabel])
         greetingRow.spacing = 5
         greetingRow.alignment = .center
-        nicknameLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: 23, weight: .bold))
+        nicknameLabel.font = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: .systemFont(ofSize: 32, weight: .bold))
+        nicknameLabel.minimumScaleFactor = 0.72
+        nicknameLabel.adjustsFontSizeToFitWidth = true
         nicknameLabel.textColor = .label
         nicknameLabel.numberOfLines = 2
         nicknameLabel.accessibilityIdentifier = "marco.mine.nickname_label"
-        bioLabel.font = .preferredFont(forTextStyle: .footnote)
+        bioLabel.font = .preferredFont(forTextStyle: .body)
         bioLabel.numberOfLines = 2
         bioLabel.textColor = .secondaryLabel
         for label in [greetingLabel, nicknameLabel, bioLabel] {
@@ -3601,42 +3508,15 @@ private final class MineCompanionCell: UITableViewCell {
         let textStack = UIStackView(arrangedSubviews: [greetingRow, nicknameLabel, bioLabel, actions])
         textStack.axis = .vertical
         textStack.alignment = .leading
-        textStack.spacing = 4
-        textStack.setCustomSpacing(10, after: bioLabel)
+        textStack.spacing = 6
+        textStack.setCustomSpacing(9, after: nicknameLabel)
+        textStack.setCustomSpacing(14, after: bioLabel)
         textStack.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(textStack)
-        let favCapsule = makeStatCapsule(
-            rollingView: favoritesRollingView,
-            caption: "收藏片单",
-            target: .favorites,
-            accessibilityId: "marco.mine.stat.favorites"
-        )
-        let histCapsule = makeStatCapsule(
-            rollingView: historyRollingView,
-            caption: "观看历史",
-            target: .history,
-            accessibilityId: "marco.mine.stat.history"
-        )
-        let mediaCapsule = makeStatCapsule(
-            rollingView: mediaRollingView,
-            caption: "媒体资源",
-            target: .mediaLibraries,
-            accessibilityId: "marco.mine.stat.media"
-        )
-
-        statsRowStack.translatesAutoresizingMaskIntoConstraints = false
-        statsRowStack.axis = .horizontal
-        statsRowStack.spacing = 8
-        statsRowStack.distribution = .fillEqually
-        statsRowStack.addArrangedSubview(favCapsule)
-        statsRowStack.addArrangedSubview(histCapsule)
-        statsRowStack.addArrangedSubview(mediaCapsule)
-        contentView.addSubview(statsRowStack)
-
-        let modelWidth = companion.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.4)
-        modelWidth.priority = .defaultHigh
-        let bottom = statsRowStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
-        bottom.priority = UILayoutPriority(999)
+        let modelWidth = companion.widthAnchor.constraint(equalTo: contentView.widthAnchor, multiplier: 0.44)
+        modelWidth.priority = UILayoutPriority(748)
+        let bottom = textStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6)
+        bottom.priority = UILayoutPriority(249)
         NSLayoutConstraint.activate([
             photoView.centerXAnchor.constraint(equalTo: edit.centerXAnchor),
             photoView.centerYAnchor.constraint(equalTo: edit.centerYAnchor),
@@ -3649,14 +3529,12 @@ private final class MineCompanionCell: UITableViewCell {
             textStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             textStack.trailingAnchor.constraint(equalTo: companion.leadingAnchor, constant: -4),
             companion.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            companion.topAnchor.constraint(equalTo: contentView.topAnchor),
+            companion.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+            companion.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor),
             modelWidth,
-            companion.widthAnchor.constraint(lessThanOrEqualToConstant: 186),
+            companion.widthAnchor.constraint(lessThanOrEqualToConstant: 224),
             companion.heightAnchor.constraint(equalTo: companion.widthAnchor, multiplier: 1.06),
-            statsRowStack.topAnchor.constraint(greaterThanOrEqualTo: textStack.bottomAnchor, constant: 12),
-            statsRowStack.topAnchor.constraint(greaterThanOrEqualTo: companion.bottomAnchor, constant: 8),
-            statsRowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            statsRowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -6),
             bottom
         ])
     }
@@ -3667,20 +3545,18 @@ private final class MineCompanionCell: UITableViewCell {
         profile: UserProfile,
         greeting: UserProfileGreeting,
         progress: MascotProgress,
-        photo: UIImage?,
-        favoritesCount: Int,
-        historyCount: Int,
-        mediaLibraryCount: Int
+        photo: UIImage?
     ) {
-        let id = progress.selected ?? UserProfile.resolvedPunkPresetAvatarId(for: profile.presetAvatarId)
-        companion.configure(index: (UserProfile.presetAvatarIds.firstIndex(of: id) ?? 0) + 1)
-        picker.setContent(title: progress.selected == nil ? "选伙伴" : "换伙伴", symbolName: "pawprint.fill")
+        unopened = progress.selected == nil
+        let index = progress.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }
+        companion.configure(index: index.map { $0 + 1 } ?? 0)
+        picker.setContent(title: unopened ? "拆礼盒" : "换伙伴", symbolName: unopened ? "gift.fill" : "pawprint.fill")
         photoView.image = photo
         photoView.isHidden = photo == nil
         edit.setImage(photo == nil ? UIImage(systemName: "pencil") : nil, for: .normal)
         greetingIconView.image = MarcoSymbols.image(
             greeting.symbolName,
-            pointSize: 11.5,
+            pointSize: 19,
             weight: .semibold,
             hierarchicalColor: MarcoColors.accentTint
         )
@@ -3688,36 +3564,17 @@ private final class MineCompanionCell: UITableViewCell {
         nicknameLabel.text = profile.nickname
         bioLabel.text = UserProfile.isDefaultBio(profile.bio) ? greeting.subtitle : profile.bio
 
-        for (control, value) in zip(statsRowStack.arrangedSubviews, [favoritesCount, historyCount, mediaLibraryCount]) {
-            control.accessibilityValue = String(value)
-        }
-        let shouldRoll = window != nil && !UIAccessibility.isReduceMotionEnabled
-        favoritesRollingView.setValue(favoritesCount, suffix: "", animated: shouldRoll)
-        historyRollingView.setValue(historyCount, suffix: "", animated: shouldRoll)
-        mediaRollingView.setValue(mediaLibraryCount, suffix: "", animated: shouldRoll)
+    }
+
+    func reveal(_ id: String, done: @escaping () -> Void) {
+        guard let slot = UserProfile.presetAvatarIds.firstIndex(of: id) else { done(); return }
+        companion.unwrap(into: slot + 1, completion: done)
     }
 
     @objc private func handleAvatarTap() {
+        guard !companion.isOpening else { return }
         MarcoHaptics.selection()
         onAvatarTapped?()
-    }
-
-    @objc private func handleStatTouchDown(_ sender: UIControl) {
-        MarcoMotion.animateSpring(duration: 0.22, dampingRatio: 0.80) {
-            sender.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
-        }
-    }
-
-    @objc private func handleStatTouchUp(_ sender: UIControl) {
-        MarcoMotion.animateSpring(duration: 0.30, dampingRatio: 0.76) {
-            sender.transform = .identity
-        }
-    }
-
-    @objc private func handleStatTapped(_ sender: UIControl) {
-        guard let target = StatTarget(rawValue: sender.tag) else { return }
-        MarcoHaptics.selection()
-        onStatTapped?(target)
     }
 }
 
@@ -5400,10 +5257,7 @@ public final class LibraryViewController: UIViewController,
                 profile: profile,
                 greeting: greeting,
                 progress: store.storage.mascotProgress(config: store.config),
-                photo: photo,
-                favoritesCount: favoritesCount,
-                historyCount: recentWatchHistory.count,
-                mediaLibraryCount: mountedMediaEntries.count
+                photo: photo
             )
         }
     }
@@ -5573,11 +5427,12 @@ public final class LibraryViewController: UIViewController,
     }
 
     private func presentPresetAvatarPicker() {
-        let profile = store.storage.userProfile()
+        let progress = store.storage.mascotProgress(config: store.config)
+        guard let selected = progress.selected else { return }
         let privateSpace = store.isPrivacySpaceUnlocked
         let picker = PresetAvatarPickerViewController(
-            initial: profile.presetAvatarId,
-            progress: store.storage.mascotProgress(config: store.config),
+            initial: selected,
+            progress: progress,
             privateSpace: privateSpace
         ) { [weak self] id in
             guard let self, self.store.isPrivacySpaceUnlocked == privateSpace,
@@ -5856,31 +5711,23 @@ public final class LibraryViewController: UIViewController,
                 profile: profile,
                 greeting: greeting,
                 progress: store.storage.mascotProgress(config: store.config),
-                photo: photo,
-                favoritesCount: favoritesCount,
-                historyCount: recentWatchHistory.count,
-                mediaLibraryCount: mountedMediaEntries.count
+                photo: photo
             )
-            cell.onAvatarTapped = { [weak self] in self?.presentPresetAvatarPicker() }
+            cell.onAvatarTapped = { [weak self, weak cell] in
+                guard let self, let cell else { return }
+                let storage = self.store.storage
+                let config = self.store.config
+                let space = self.store.isPrivacySpaceUnlocked
+                if storage.mascotProgress(config: config).starter != nil {
+                    self.presentPresetAvatarPicker()
+                } else if let id = storage.drawMascot(config: config, inPrivateSpace: space) {
+                    cell.reveal(id) { [weak self] in
+                        self?.refreshProfileCardGreetingSilently()
+                    }
+                }
+            }
             cell.onEdit = { [weak self, weak cell] in
                 self?.presentAvatarActionSheet(sourceView: cell)
-            }
-            cell.onStatTapped = { [weak self] target in
-                guard let self = self else { return }
-                switch target {
-                case .favorites:
-                    self.navigationController?.pushViewController(
-                        FavoritesHistoryHubViewController(store: self.store, initialSegment: .favorites),
-                        animated: true
-                    )
-                case .history:
-                    self.navigationController?.pushViewController(
-                        FavoritesHistoryHubViewController(store: self.store, initialSegment: .history),
-                        animated: true
-                    )
-                case .mediaLibraries:
-                    self.scrollToPersonalMediaLibrariesSection()
-                }
             }
             return cell
 

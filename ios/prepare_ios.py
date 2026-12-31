@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -6519,6 +6520,24 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
             avatar_set_dir / "Contents.json",
             {"images": avatar_images, "info": {"author": "xcode", "version": 1}},
         )
+
+    # Prebuilt 3D companions are data assets on both toolchains. No model
+    # authoring dependencies are installed on build hosts or on the device.
+    for index in range(9):
+        name = f"marco_companion_{index}"
+        mesh = IOS_AVATAR_PRESETS_DIR.parent / "companions" / f"{name}.mesh"
+        folder = assets_dir / f"{name}.dataset"
+        folder.mkdir(parents=True, exist_ok=True)
+        # The source tree only accepts text resources and PNGs.
+        encoded = mesh.with_suffix(".mesh.b64").read_bytes()
+        raw = zlib.decompress(base64.b64decode(encoded))
+        if not raw.startswith(b"MCM1"):
+            raise ValueError(f"Invalid companion asset: {name}")
+        (folder / mesh.name).write_bytes(raw)
+        _write_json(folder / "Contents.json", {
+            "data": [{"filename": mesh.name, "idiom": "universal"}],
+            "info": {"author": "xcode", "version": 1},
+        })
 
 
 def generate_launch_storyboard(runner_dir: Path = RUNNER_DIR) -> Path:

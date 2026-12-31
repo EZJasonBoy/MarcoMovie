@@ -15,7 +15,6 @@ final class ViewingTracker {
     private var credits: ViewingCredits?
     private var resolvedCast: [CastMember] = []
     private var item: WatchHistoryItem?
-    private var episodeID: String?
     private var stream: MarcoSharedPlaybackSession.StreamKey?
     private weak var storage: IOSStorageManager?
 
@@ -31,7 +30,6 @@ final class ViewingTracker {
         resolvedCast = []
         item = nil
         stream = nil
-        episodeID = nil
         storage = nil
     }
 
@@ -59,13 +57,6 @@ final class ViewingTracker {
             let video = context.video
             self.video = video
             stream = session.loadedStreamKey
-            if let stream, context.lines.indices.contains(stream.lineIndex) {
-                let episodes = context.lines[stream.lineIndex].episodes
-                if episodes.indices.contains(stream.episodeIndex) {
-                    episodeID = MascotProgress.episodeID(name: episodes[stream.episodeIndex].name,
-                                                        index: stream.episodeIndex, count: episodes.count)
-                }
-            }
             item = WatchHistoryItem(site: site.key, id: video.id, title: video.title, subscriptionId: site.subscriptionId)
             self.storage = storage
         }
@@ -99,6 +90,6 @@ final class ViewingTracker {
         }
         guard let credits else { return }
         storage.recordViewing(item, credits: credits, milliseconds: pending, ending: lastActivity,
-                              config: AppStateStore.shared.config, episodeID: episodeID)
+                              config: AppStateStore.shared.config)
     }
 }

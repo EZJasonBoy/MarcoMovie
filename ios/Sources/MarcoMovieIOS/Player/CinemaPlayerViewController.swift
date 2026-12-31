@@ -7572,6 +7572,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let line = currentLine()
         let ep = currentEpisode()
         let item = MarcoSharedPlaybackSession.historyItem(site: site, video: context.video, line: line, ep: ep,
+                                                         depotIdentifier: context.activeDepotIdentifier,
                                                          currentEpisodeIndex: currentEpisodeIndex,
                                                          currentPositionMs: currentPositionMs, currentDurationMs: currentDurationMs)
         storage.upsertWatchHistory(item)

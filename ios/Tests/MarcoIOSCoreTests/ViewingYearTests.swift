@@ -221,6 +221,25 @@ final class ViewingYearTests: XCTestCase {
             position: 125_000,
             duration: 3_600_000
         )
+        var pinned = histB
+        let depot = "depot|subB|warehouse/depot-B?secret=private"
+        pinned.depotFingerprint = WatchHistoryItem.fingerprint(depot)
+        XCTAssertTrue(pinned.matchesOrigin(siteDepotB, depotID: depot))
+        XCTAssertFalse(pinned.matchesOrigin(siteDepotA, depotID: depot))
+        XCTAssertFalse(pinned.matchesOrigin(siteDepotB, depotID: "depot|subB|other"))
+        XCTAssertTrue(histB.matchesOrigin(siteDepotB, depotID: nil))
+        let encoded = try JSONEncoder().encode(pinned)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("secret"))
+        XCTAssertEqual(try JSONDecoder().decode(WatchHistoryItem.self, from: encoded).depotFingerprint, pinned.depotFingerprint)
+        let correct = CmsLine(id: histB.lineId, name: histB.line, episodes: [
+            CmsEpisode(name: histB.episode, url: "mmquark://share2?fid=ep2")
+        ])
+        let other = CmsLine(id: "wrong", name: "其他站点", episodes: correct.episodes)
+        let target = PlaybackLineSelectionResolver.resumeTarget(in: [other, correct], history: pinned)
+        XCTAssertEqual(target?.line, 1)
+        XCTAssertEqual(target?.episode, 0)
+        XCTAssertNil(PlaybackLineSelectionResolver.resumeTarget(in: [other], history: pinned))
+        XCTAssertNil(PlaybackLineSelectionResolver.resumeTarget(in: [correct, correct], history: pinned))
         let resolvedB = storage.resolveHistorySite(for: histB, in: [siteDepotA, siteDepotB])
         XCTAssertEqual(resolvedB?.key, "subB::wogg")
         XCTAssertEqual(resolvedB?.api, "csp_WoggB")

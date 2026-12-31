@@ -7264,7 +7264,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         guard episode.url.trimmingCharacters(in: .whitespacesAndNewlines) == stream.episodeUrl else { return }
         lastMiniHistoryWrite = now
         let item = MarcoSharedPlaybackSession.historyItem(site: activeSite, video: session.currentContext.video,
-                                                         line: line, ep: episode, currentEpisodeIndex: stream.episodeIndex,
+                                                         line: line, ep: episode, depotIdentifier: selectedDepotOptionId,
+                                                         currentEpisodeIndex: stream.episodeIndex,
                                                          currentPositionMs: session.currentPositionMs,
                                                          currentDurationMs: session.currentDurationMs)
         store.storage.upsertWatchHistory(item)

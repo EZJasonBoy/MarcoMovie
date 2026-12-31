@@ -4649,11 +4649,12 @@ public final class CmsClient: @unchecked Sendable {
     public func fetchDetailWithSameSiteRecovery(
         site: CmsSite,
         video: CmsVideo,
-        storage: IOSStorageManager? = nil
+        storage: IOSStorageManager? = nil,
+        forceRefresh: Bool = false
     ) async throws -> CmsVideo {
         let primaryError: Error?
         do {
-            let detailed = try await fetchDetail(site: site, video: video, storage: storage)
+            let detailed = try await fetchDetail(site: site, video: video, storage: storage, forceRefresh: forceRefresh)
             if !detailed.lines.isEmpty && detailed.lines.contains(where: { !$0.episodes.isEmpty }) {
                 return detailed
             }

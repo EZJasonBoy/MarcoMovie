@@ -1095,13 +1095,10 @@ public final class VideoDetailViewController: UIViewController,
     private var hasAppearedForAutoResume: Bool = false
     private var hasTriggeredAutoResumePlayback: Bool = false
     private var awaitingStage2ForHistoryRoute: Bool = false
-    private var autoResumeStage2FallbackTask: Task<Void, Never>?
 
     private func disarmPendingAutoResume() {
         hasTriggeredAutoResumePlayback = true
         awaitingStage2ForHistoryRoute = false
-        autoResumeStage2FallbackTask?.cancel()
-        autoResumeStage2FallbackTask = nil
     }
 
     private var episodeMetaByNumber: [Int: EpisodeRichMetadata] = [:]
@@ -1420,7 +1417,6 @@ public final class VideoDetailViewController: UIViewController,
         detailTask?.cancel()
         detailAiTask?.cancel()
         firstPaintWatchdogTask?.cancel()
-        autoResumeStage2FallbackTask?.cancel()
         aggregationTask?.cancel()
         metadataScrapeTask?.cancel()
         depotSwitchTask?.cancel()
@@ -2015,7 +2011,6 @@ public final class VideoDetailViewController: UIViewController,
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         hasAppearedForAutoResume = false
-        autoResumeStage2FallbackTask?.cancel()
         if isRegisteredWithTiltDriver {
             isRegisteredWithTiltDriver = false
             DeviceTiltParallaxDriver.shared.unregister(id: tiltDriverId)
@@ -4557,74 +4552,9 @@ public final class VideoDetailViewController: UIViewController,
         }
         #endif
 
-        let cleanApi = activeSite.api.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let hist = autoResumeHistory, cleanApi.isEmpty {
-            let reResolved = store.resolveSiteForWatchHistory(hist)
-            let reResolvedApi = reResolved.api.trimmingCharacters(in: .whitespacesAndNewlines)
-            let reResolvedDepot = store.activeDepotOption(for: reResolved)
-
-            if !reResolvedApi.isEmpty {
-                if let opt = reResolvedDepot {
-                    selectedDepotOptionId = opt.id
-                }
-                activeSite = reResolved
-                let ref = WorkSourceRef(site: reResolved, video: video, identity: WorkAggregationService.extractIdentity(from: video))
-                activeSourceId = ref.id
-                _ = recordSourceIntoDepotPools(ref, preferredDepotOptionId: reResolvedDepot?.id, insertAtFront: true)
-            } else if !hist.subscriptionId.isEmpty {
-                let candidateDepots = Array(
-                    store.allSelectableDepotOptions()
-                        .filter { $0.subscriptionId == hist.subscriptionId }
-                        .prefix(8)
-                )
-                if !candidateDepots.isEmpty {
-                    detailTask?.cancel()
-                    detailTask = Task { @MainActor [weak self] in
-                        guard let self = self else { return }
-                        var matchedDepot: AppStateStore.SelectableDepotOption?
-                        var matchedSite: CmsSite?
-                        for candidate in candidateDepots {
-                            guard !Task.isCancelled else { return }
-                            let loadedSites = await self.store.peekSitesInDepotOption(candidate)
-                            if let exact = self.store.storage.resolveHistorySite(for: hist, in: loadedSites),
-                               !exact.api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            {
-                                matchedDepot = candidate
-                                matchedSite = exact
-                                break
-                            }
-                        }
-                        guard !Task.isCancelled else { return }
-                        let upgraded = matchedSite ?? self.store.resolveSiteForWatchHistory(hist)
-                        if !upgraded.api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            let chosenDepotId = matchedDepot?.id
-                                ?? self.store.activeDepotOption(for: upgraded)?.id
-                                ?? candidateDepots.first?.id
-                                ?? self.selectedDepotOptionId
-                            if !chosenDepotId.isEmpty {
-                                self.selectedDepotOptionId = chosenDepotId
-                            }
-                            self.activeSite = upgraded
-                            let ref = WorkSourceRef(site: upgraded, video: self.video, identity: WorkAggregationService.extractIdentity(from: self.video))
-                            self.activeSourceId = ref.id
-                            _ = self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: chosenDepotId, insertAtFront: true)
-                            self.fetchDetailForCurrentSite()
-                            if self.aggregatedSources.count <= 1 && !self.isLiveRoomDetail {
-                                self.discoverAdditionalCrossSiteSourcesInBackground()
-                            }
-                        } else {
-                            self.resolveCuratedOrDoubanAcrossSites()
-                        }
-                    }
-                    return
-                } else {
-                    resolveCuratedOrDoubanAcrossSites()
-                    return
-                }
-            } else {
-                resolveCuratedOrDoubanAcrossSites()
-                return
-            }
+        if let history = autoResumeHistory, !hasTriggeredAutoResumePlayback {
+            restoreOriginAndResume(history)
+            return
         }
 
         if isCuratedOrDoubanPlaceholder(activeSite, video: video) || activeSite.api.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -4638,64 +4568,110 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    private func evaluateHistoryRouteSettlementAndAutoResume(isStage2Final: Bool) {
-        autoResumeStage2FallbackTask?.cancel()
-        guard let hist = autoResumeHistory, !hasTriggeredAutoResumePlayback else {
-            awaitingStage2ForHistoryRoute = false
-            return
-        }
-        guard !video.lines.isEmpty else { return }
-
-        if !isStage2Final {
-            let cleanHistId = hist.lineId.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanHistName = hist.line.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanEpMediaId = hist.episodeMediaId.trimmingCharacters(in: .whitespacesAndNewlines)
-            let cleanEpName = hist.episode.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasPendingUnexpandedLine = video.lines.contains { line in
-                line.episodes.isEmpty || line.episodes.contains(where: { $0.name.contains("正在展开") })
+    private func restoreOriginAndResume(_ history: WatchHistoryItem) {
+        detailTask?.cancel()
+        detailFetchGeneration += 1
+        let generation = detailFetchGeneration
+        let space = store.isPrivacySpaceUnlocked
+        let original = video
+        hasReceivedFirstPlayableDetail = false
+        isExpandingPlaceholder = true
+        isLoadingSelectedSourceLines = true
+        loadingSourceName = "原播放站点"
+        refreshRouteControlCard()
+        detailTask = Task { @MainActor [weak self, store] in
+            let options = store.allSelectableDepotOptions().filter {
+                (history.originSubscription.isEmpty || $0.subscriptionId == history.originSubscription) &&
+                    (history.depotFingerprint == nil || WatchHistoryItem.fingerprint($0.id) == history.depotFingerprint)
             }
-            let currentMatchesHistory: Bool = {
-                guard let cur = currentActiveLine,
-                      !cur.episodes.isEmpty,
-                      !cur.episodes.contains(where: { $0.name.contains("正在展开") })
-                else {
-                    return false
+            var match: (site: CmsSite, depot: String)?
+            func findOrigin(in sites: [CmsSite], depot: String?) -> CmsSite? {
+                let candidates = sites.filter {
+                    $0.isEffectivelyPrivate == space && history.matchesOrigin($0, depotID: depot)
                 }
-                let lineMatched: Bool
-                if cleanHistId.isEmpty && cleanHistName.isEmpty {
-                    lineMatched = true
-                } else {
-                    let curId = cur.id.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let curName = cur.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    lineMatched = (!cleanHistId.isEmpty && curId == cleanHistId)
-                        || (!cleanHistName.isEmpty && curName.caseInsensitiveCompare(cleanHistName) == .orderedSame)
+                if !history.sourceExt.isEmpty, let exact = candidates.first(where: { $0.ext == history.sourceExt }) {
+                    return exact
                 }
-                guard lineMatched else { return false }
-                if !cleanEpMediaId.isEmpty || !cleanEpName.isEmpty {
-                    return PlaybackLineSelectionResolver.resolveHistoryEpisodeIndex(
-                        in: cur,
-                        historyEpisodeMediaId: cleanEpMediaId,
-                        historyEpisodeName: cleanEpName,
-                        historyEpisodeIndex: nil
-                    ) != nil
+                return candidates.count == 1 ? candidates.first : nil
+            }
+            // Inspect already loaded sites first. Cold depots use a read-only
+            // peek, leaving the user's home subscription and search unchanged.
+            for option in options {
+                if let site = findOrigin(in: store.sitesInDepotOption(option), depot: option.id) {
+                    match = (site, option.id)
+                    break
                 }
-                return true
-            }()
-
-            if hasPendingUnexpandedLine && !currentMatchesHistory {
-                awaitingStage2ForHistoryRoute = true
-                autoResumeStage2FallbackTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 1_650_000_000)
-                    guard !Task.isCancelled, let self = self else { return }
-                    self.awaitingStage2ForHistoryRoute = false
-                    self.tryAutoResumePlaybackIfNeeded(isStage2Settled: true)
+            }
+            if match == nil, history.depotFingerprint == nil,
+               let direct = findOrigin(in: store.visibleAvailableSites(), depot: nil),
+               history.originSubscription.isEmpty || options.isEmpty && direct.subscriptionId.isEmpty {
+                match = (direct, "")
+            }
+            if match == nil, !history.originSubscription.isEmpty || history.depotFingerprint != nil {
+                for option in options where store.sitesInDepotOption(option).isEmpty {
+                    guard !Task.isCancelled, store.isPrivacySpaceUnlocked == space,
+                          self?.hasTriggeredAutoResumePlayback == false else { return }
+                    let sites = await store.peekSitesInDepotOption(option)
+                    if let site = findOrigin(in: sites, depot: option.id) {
+                        match = (site, option.id)
+                        break
+                    }
                 }
+            }
+            guard let self, !Task.isCancelled, self.detailFetchGeneration == generation,
+                  !self.hasTriggeredAutoResumePlayback, store.isPrivacySpaceUnlocked == space else { return }
+            guard let origin = match, origin.depot.isEmpty ||
+                    store.allSelectableDepotOptions().contains(where: { $0.id == origin.depot }) else {
+                self.stopHistoryResume("原播放站点暂不可用，请检查订阅或手动切换站点。")
                 return
             }
+            self.activeSite = origin.site
+            self.selectedDepotOptionId = origin.depot
+            let ref = WorkSourceRef(site: origin.site, video: original, identity: WorkAggregationService.extractIdentity(from: original))
+            self.activeSourceId = ref.id
+            self.aggregatedSources = []
+            self.depotSourcePools = [:]
+            _ = self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: origin.depot, insertAtFront: true)
+            self.loadingSourceName = origin.site.name
+            self.refreshRouteControlCard()
+            // A fast partial expansion can omit the original drive entirely.
+            // Resolve the original site fully before deciding what to play.
+            let detail = try? await store.cmsClient.fetchDetailWithSameSiteRecovery(
+                site: origin.site, video: original, storage: store.storage, forceRefresh: true)
+            guard !Task.isCancelled, self.detailFetchGeneration == generation,
+                  !self.hasTriggeredAutoResumePlayback, store.isPrivacySpaceUnlocked == space,
+                  self.selectedDepotOptionId == origin.depot, self.activeSourceId == ref.id else { return }
+            guard let detail, detail.lines.contains(where: { !$0.episodes.isEmpty }) else {
+                self.stopHistoryResume("原站点暂时没有返回可播放线路，请重新加载或切换站点。")
+                return
+            }
+            self.isLoadingSelectedSourceLines = false
+            self.isExpandingPlaceholder = false
+            self.loadingSourceName = nil
+            self.hasReceivedFirstPlayableDetail = true
+            self.video = detail
+            self.sourceDetailCache[ref.id] = detail
+            self.applyLineSortingAndScrape()
+            self.renderAllSections()
+            self.triggerDetailHeroMetadataEnrichmentIfNeeded()
+            self.evaluateHistoryRouteSettlementAndAutoResume(isStage2Final: true)
+            if !self.isLiveRoomDetail { self.discoverAdditionalCrossSiteSourcesInBackground() }
         }
+    }
 
-        awaitingStage2ForHistoryRoute = false
-        tryAutoResumePlaybackIfNeeded(isStage2Settled: true)
+    private func stopHistoryResume(_ message: String) {
+        disarmPendingAutoResume()
+        isExpandingPlaceholder = false
+        isLoadingSelectedSourceLines = false
+        loadingSourceName = nil
+        video.sourceWarnings.append(message)
+        renderAllSections()
+    }
+
+    private func evaluateHistoryRouteSettlementAndAutoResume(isStage2Final: Bool) {
+        guard autoResumeHistory != nil, !hasTriggeredAutoResumePlayback else { return }
+        awaitingStage2ForHistoryRoute = !isStage2Final
+        tryAutoResumePlaybackIfNeeded(isStage2Settled: isStage2Final)
     }
 
     private func tryAutoResumePlaybackIfNeeded(isStage2Settled: Bool) {
@@ -4705,9 +4681,7 @@ public final class VideoDetailViewController: UIViewController,
               !hasTriggeredAutoResumePlayback,
               hasAppearedForAutoResume,
               isStage2Settled,
-              hasReceivedFirstPlayableDetail,
-              let line = currentActiveLine,
-              !line.episodes.isEmpty
+              hasReceivedFirstPlayableDetail
         else { return }
 
         if let nav = navigationController {
@@ -4716,20 +4690,18 @@ public final class VideoDetailViewController: UIViewController,
             return
         }
 
-        let resolvedEp = PlaybackLineSelectionResolver.resolveHistoryEpisodeIndex(
-            in: line,
-            historyEpisodeMediaId: hist.episodeMediaId,
-            historyEpisodeName: hist.episode,
-            historyEpisodeIndex: hist.index
-        )
-        let epIdx = resolvedEp ?? 0
-        guard line.episodes.indices.contains(epIdx),
-              !line.episodes[epIdx].name.contains("正在展开")
-        else { return }
-
+        guard let target = PlaybackLineSelectionResolver.resumeTarget(in: video.lines, history: hist) else {
+            stopHistoryResume("原线路或剧集已变化，请手动选择后播放。")
+            return
+        }
+        if selectedLineIndex != target.line {
+            selectedLineIndex = target.line
+            rebuildEpisodeOrderingForCurrentLine()
+            refreshRouteControlCard()
+            renderEpisodesSection()
+        }
         disarmPendingAutoResume()
-        let resumeMs: Int64 = (resolvedEp != nil) ? Int64(max(0, hist.resumePosition)) : 0
-        enterStage2MiniPlayer(episodeIndex: epIdx, startPositionMs: resumeMs, animated: true)
+        enterStage2MiniPlayer(episodeIndex: target.episode, startPositionMs: Int64(max(0, hist.resumePosition)), animated: true)
     }
 
     private func resolveCuratedOrDoubanAcrossSites() {
@@ -5754,6 +5726,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func matchingWatchHistory() -> WatchHistoryItem? {
+        if !hasTriggeredAutoResumePlayback, let autoResumeHistory { return autoResumeHistory }
         if let live = store.storage.watchHistory().first(where: {
             store.storage.matchesSiteKey($0.site, site: activeSite) && $0.id == video.id
         }) {

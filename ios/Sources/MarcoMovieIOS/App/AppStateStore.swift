@@ -2837,6 +2837,7 @@ public final class AppStateStore {
                     sourceKey: site.sourceKey,
                     sourceApi: site.sourceApi,
                     sourceExt: site.ext,
+                    depotIdentifier: resolvedDepotIdentifier,
                     index: max(0, epIdx),
                     position: max(0, Int(posMs)),
                     duration: max(0, Int(durMs)),
