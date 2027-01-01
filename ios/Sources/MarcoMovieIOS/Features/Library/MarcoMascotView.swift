@@ -97,7 +97,7 @@ final class MarcoMascotView: UIView {
 
     enum Motion {
         case breathe, greet, hop, signature, settle, open, arrive, blink, wake, walk
-        case nuzzle, twitch, stroll, peek, focus, lift
+        case nuzzle, twitch, stroll, peek, focus, lift, tease
 
         var duration: Double {
             switch self {
@@ -108,6 +108,7 @@ final class MarcoMascotView: UIView {
             case .hop: return 1.08
             case .stroll: return 4.2
             case .nuzzle: return 1.3
+            case .tease: return 1.62
             case .twitch: return 0.89
             case .peek: return 2.12
             case .focus: return 0.36
@@ -337,9 +338,21 @@ final class MarcoMascotView: UIView {
     #endif
 
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
-        guard !isOpening, let rig, rig.hasFace, !inspecting, !drivenByCeremony,
-              !UIAccessibility.isReduceMotionEnabled else { react(); return }
-        let point = tap.location(in: self)
+        guard !isOpening, !drivenByCeremony else { return }
+        guard let rig, rig.hasFace, !UIAccessibility.isReduceMotionEnabled else { react(); return }
+        let point = tap.location(in: stage)
+        if let mouth = rig.visibleMouth {
+            let screen = stage.projectPoint(mouth)
+            let dx = point.x - CGFloat(screen.x), dy = point.y - CGFloat(screen.y)
+            if hypot(dx, dy) <= max(20, min(bounds.width, bounds.height) * 0.13 * zoom) {
+                guard interruptible else { return }
+                MarcoHaptics.selection()
+                ear = dx < 0 ? -1 : 1
+                play(.tease)
+                return
+            }
+        }
+        guard !inspecting else { react(); return }
         let x = point.x / max(1, bounds.width)
         let y = point.y / max(1, bounds.height)
         guard y < 0.49 else { react(); return }
@@ -541,7 +554,7 @@ final class MarcoMascotView: UIView {
             stopMotion()
             scheduleIdle()
         } else {
-            rig?.pose(action, t, drag: action == .twitch ? ear : drag)
+            rig?.pose(action, t, drag: (action == .twitch || action == .tease) ? ear : drag)
         }
     }
 
@@ -601,6 +614,7 @@ private final class CompanionRig {
     private var firstFrame = 2
     private(set) var floorDepth: CGFloat = 156
     private var restCenter: Float = 0
+    private var chinMaterial: SCNMaterial?
     private var eyelidSurface: SCNNode?
     private let eyelidShapes = SCNMorpher()
 
@@ -715,8 +729,14 @@ private final class CompanionRig {
                 let shine = kind == 2 ? "0.058" : (kind == 4 ? "0.006" : "0.014")
                 let edge = kind == 4 ? "0.012" : "0.043"
                 let satin = kind == 0 ? "0.098" : "0.0"
+                let isFace = kind == 0 && start > 4
+                if isFace { chinMaterial = material }
+                let uniform = isFace ? "#pragma arguments\nfloat buddyRetract;" : ""
+                let contact = isFace ? "_surface.diffuse.rgb *= 1.0 + buddyRetract * _surface.diffuseTexcoord.x;" : ""
                 material.shaderModifiers = [.surface: """
+                    \(uniform)
                     #pragma body
+                    \(contact)
                     float3 N = normalize(_surface.normal);
                     float key = clamp(dot(N,normalize(float3(-0.52,0.76,1.0))) * 0.64 + 0.41, 0.0, 1.0);
                     float glint = pow(max(0.0,dot(N,normalize(float3(-0.46,0.56,1.65)))),24.0);
@@ -730,6 +750,7 @@ private final class CompanionRig {
                     _surface.diffuse.rgb = _surface.diffuse.rgb * light
                         + float3(0.83,0.76,1.0) * (rim * \(edge)) + glint * \(shine);
                     """]
+                if isFace { material.setValue(NSNumber(value: Float(0)), forKey: "buddyRetract") }
             } else if kind == 1, let coat {
                 // Keep the face's painted highlights, while letting grazing
                 // surfaces roll into shadow as their actual normals turn.
@@ -807,6 +828,13 @@ private final class CompanionRig {
 
     var hasFace: Bool { articulations.count == 30 }
 
+    var visibleMouth: SCNVector3? {
+        guard hasFace else { return nil }
+        let mouth = articulations[29]
+        guard mouth.convertVector(SCNVector3(0, 0, 1), to: nil).z > 0.2 else { return nil }
+        return mouth.convertPosition(SCNVector3(0, 16, 51), to: nil)
+    }
+
     func pose(_ motion: MarcoMascotView.Motion, _ t: Float, drag: Float, pitch: Float = 0) {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
@@ -840,6 +868,9 @@ private final class CompanionRig {
                 clip = 0
                 progress = (t - 0.345) / 0.31
             }
+        case .tease:
+            clip = 5
+            progress = max(0, min(1, (t - 0.10) / 0.38))
         case .nuzzle:
             clip = 5
             progress = min(1, t * 0.88 + 0.12 * pow(t, 3))
@@ -871,6 +902,7 @@ private final class CompanionRig {
         }
         if articulated {
             interact(&basePose, motion: motion, t: t, drag: drag, pitch: pitch)
+            animateMouth(&basePose, motion: motion, time: t, side: drag)
         }
         let carriers = articulated ? Array(basePose.prefix(18)) :
             dynamics.performance(basePose, wake: motion == .wake ? t : nil, walk: motion == .walk ? t : nil)
@@ -905,6 +937,83 @@ private final class CompanionRig {
         let appear: Float = motion == .arrive ? 1 - pow(1 - t, 4) * 0.55 : 1
         root.position.y = -restCenter * appear
         root.scale = SCNVector3(appear, appear, appear)
+    }
+
+    // The jaw, middle and tip share the head's local frame. Gather the
+    // tongue up to the lips before drawing it back into the mouth. Release
+    // in reverse, with a delayed curl and a small overshoot at the tip.
+    private func animateMouth(_ pose: inout [simd_float4x4], motion: MarcoMascotView.Motion,
+                              time: Float, side: Float) {
+        typealias V = SIMD3<Float>
+        let t = min(1, max(0, time))
+        func ease(_ a: Float, _ b: Float, _ x: Float) -> Float {
+            let v = min(1, max(0, (x - a) / (b - a)))
+            return v * v * (3 - 2 * v)
+        }
+        func pulse(_ a: Float, _ b: Float, _ c: Float, _ d: Float) -> Float {
+            ease(a, b, t) * (1 - ease(c, d, t))
+        }
+        var tuck: Float = 0, curl: Float = 0, swing: Float = 0, stretch: Float = 0
+        let wave = sin(2 * Float.pi * t) * sin(Float.pi * t)
+        switch motion {
+        case .tease:
+            tuck = pulse(0.03, 0.28, 0.42, 0.65)
+            stretch = pulse(0.55, 0.67, 0.70, 0.85)
+            curl = pulse(0.50, 0.63, 0.68, 0.81) - 0.32 * pulse(0.74, 0.84, 0.85, 1)
+            swing = side * (pulse(0.54, 0.66, 0.68, 0.81) - 0.5 * pulse(0.76, 0.87, 0.88, 1))
+        case .wake:
+            tuck = 1 - ease(0.28, 0.53, t)
+            stretch = pulse(0.44, 0.55, 0.62, 0.86)
+            curl = 0.65 * pulse(0.46, 0.58, 0.61, 0.76)
+        case .nuzzle:
+            tuck = pulse(0.04, 0.30, 0.62, 0.91)
+            swing = -0.48 * pulse(0.78, 0.90, 0.92, 1)
+        case .peek:
+            tuck = pulse(0.09, 0.34, 0.63, 0.90)
+        case .lift:
+            tuck = ease(0, 1, t)
+        case .greet, .signature:
+            swing = 0.72 * wave
+            stretch = 0.75 * pulse(0.25, 0.46, 0.56, 0.80)
+            curl = 0.54 * pulse(0.5, 0.66, 0.71, 0.93)
+        case .hop, .arrive:
+            tuck = 0.53 * pulse(0, 0.13, 0.17, 0.36)
+            curl = -0.55 * wave
+            stretch = pulse(0.27, 0.49, 0.54, 0.74)
+        case .breathe:
+            tuck = 0.23 * pulse(0.28, 0.52, 0.58, 0.87)
+            curl = 0.22 * wave
+        case .walk, .stroll:
+            swing = 0.40 * sin(t * 4 * .pi) * sin(t * .pi)
+        case .twitch:
+            swing = 0.55 * side * wave
+        case .settle:
+            swing = side * pow(1 - t, 3) * cos(t * .pi * 2)
+        case .focus:
+            swing = side * t * 0.32
+        case .blink, .open:
+            break
+        }
+
+        let rise = ease(0, 0.68, tuck)
+        let slide = ease(0.46, 1, tuck)
+        let lip = V(0, 21, 49)
+        let offset = BuddyDynamics.offset
+        let size = SIMD4<Float>(1 - 0.22 * rise, 1 - 0.66 * rise + 0.16 * stretch,
+                                1 - 0.60 * rise, 1)
+        let anchor = pose[2] * offset(lip + V(0, rise, -10 * slide))
+        let tongue = anchor * simd_float4x4(diagonal: size) * offset(-lip)
+        let hinge = V(0, 14, 53)
+        let coil = simd_quatf(angle: -0.52 * curl, axis: V(1, 0, 0))
+        let swivel = simd_quatf(angle: 0.40 * swing, axis: V(0, 0, 1))
+        let tip = hinge + V(2.5 * swing, 1.6 * rise, 2.4 * rise + 1.2 * stretch)
+        pose[28] = tongue * offset(V(0, 0, -2 * rise))
+        pose[22] = tongue * offset(V(1.1 * swing, 0, 1.7 * stretch + 0.8 * curl))
+        pose[23] = tongue * offset(tip) * simd_float4x4(swivel * coil) * offset(-hinge)
+        let smile = V(0, 24, 48)
+        let close = SIMD4<Float>(1 - 0.08 * slide, 1 - 0.57 * slide, 1, 1)
+        pose[29] = pose[29] * offset(smile) * simd_float4x4(diagonal: close) * offset(-smile)
+        chinMaterial?.setValue(NSNumber(value: rise), forKey: "buddyRetract")
     }
 
     private func interact(_ pose: inout [simd_float4x4], motion: MarcoMascotView.Motion,
@@ -949,6 +1058,9 @@ private final class CompanionRig {
             for i in pose.indices { pose[i] = swing * pose[i] }
         case .focus:
             look(drag * t, pitch * t)
+        case .tease:
+            let dip = sin(2 * Float.pi * t) * u
+            face(around(.zero, pitchAxis, 0.13 * dip) * around(.zero, roll, 0.14 * u * drag))
         case .nuzzle:
             let lean = sin(2 * Float.pi * t) * u
             face(around(.zero,roll,0.17*lean) * around(.zero,pitchAxis,-0.15*u))

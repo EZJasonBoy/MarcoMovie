@@ -384,6 +384,37 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertGreater(len(lids), 300)
         self.assertGreater(min(z for _,_,z in lids), 0, index)
 
+    def test_ghost_tongue_weights_and_contact_shadow(self) -> None:
+        name = "marco_companion_1"
+        mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
+        offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
+        tongue, gains = [], []
+        while offset < len(mesh):
+            _, _, count, indices = struct.unpack_from("<BBHI", mesh, offset)
+            offset += 8
+            for n in range(count):
+                x, y, z, gain = struct.unpack_from("<3f12xf", mesh, offset + n*48)
+                bones = struct.unpack_from("<4H", mesh, offset + count*64 + n*8)
+                if 28 in bones:
+                    weights = struct.unpack_from("<4f", mesh, offset + count*48 + n*16)
+                    self.assertEqual(bones, (28, 22, 23, 0))
+                    self.assertAlmostEqual(sum(weights), 1.0, places=6)
+                    self.assertGreaterEqual(min(weights), 0)
+                    tongue.append((y, weights))
+                if gain:
+                    self.assertTrue(-16 < y < 19 and abs(x-3) < 23 and z > 35)
+                    self.assertIn(bones[0], (1, 2))
+                    gains.append(gain)
+            offset += 72*count + indices*2
+        self.assertGreater(len(tongue), 1500)
+        self.assertGreater(max(gains), 2)
+        self.assertGreater(min(tongue)[1][2], .99)
+        self.assertGreater(max(tongue)[1][0], .99)
+        self.assertGreater(sum(w[1] > .45 for _, w in tongue), 100)
+        for bone in (22, 23):
+            with self.assertRaises(ValueError):
+                prepare_ios._bind_ghost_mouth(bytes(32), bytes([255, 0, 0, 0]), bytes([bone, 0, 0, 0]), 1)
+
     def test_all_buddy_solids_are_closed_and_oriented(self) -> None:
         # Merge the material seams by position AND skin. A split across
         # different bone palettes would tear open when the character moves.

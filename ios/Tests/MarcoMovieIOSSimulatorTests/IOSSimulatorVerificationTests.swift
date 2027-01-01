@@ -350,6 +350,23 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
     }
 
+    private func tonguePixels(in image: UIImage) throws -> Int {
+        // Count saturated orange only, excluding blush and the dark inner smile.
+        let cg = try XCTUnwrap(image.cgImage)
+        let side = 192
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let ctx = try XCTUnwrap(CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8,
+            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var count = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i+3] > 230 {
+            let r = Int(pixels[i])
+            if r > 130 && r - Int(pixels[i+1]) > 94 && r - Int(pixels[i+2]) > 112 { count += 1 }
+        }
+        return count
+    }
+
     private func countOpaquePixels(_ image: UIImage) -> Int {
         guard let cg = image.cgImage else { return 0 }
         let width = 64
@@ -3241,6 +3258,33 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 try posePNG.write(to: directory.appendingPathComponent("\(prefix)_greeting_\(index).png"))
                 XCTAssertNotEqual(SHA256.hash(data: posePNG), SHA256.hash(data: png))
                 try assertCompanionRendered(waving, index: index)
+                if index == 1 {
+                    let visible = try tonguePixels(in: portrait)
+                    for frame in 0...40 {
+                        let shot = companion.sampleReactionForTesting(.tease, t: Float(frame) / 40)
+                        let name = String(format: "%@_tease_%03d.png", prefix, frame)
+                        try XCTUnwrap(shot.pngData()).write(to: directory.appendingPathComponent(name))
+                    }
+                    XCTAssertGreaterThan(visible, 25)
+                    for (frame, time) in [Float(0.17), 0.36, 0.56, 0.67, 0.86, 1].enumerated() {
+                        let shot = companion.sampleReactionForTesting(.tease, t: time)
+                        let count = try tonguePixels(in: shot)
+                        if frame == 1 { XCTAssertLessThan(count, visible / 8) }
+                        if frame == 3 || frame == 5 { XCTAssertGreaterThan(count, visible / 2) }
+                        let file = "\(prefix)_tongue_\(frame).png"
+                        try XCTUnwrap(shot.pngData()).write(to: directory.appendingPathComponent(file))
+                    }
+                    for angle in [MarcoMascotView.Viewpoint.left, .right, .bottom] {
+                        companion.look(from: angle, animated: false)
+                        for (frame, time) in [Float(0.36), 0.67].enumerated() {
+                            let shot = companion.sampleReactionForTesting(.tease, t: time)
+                            if frame == 0 { XCTAssertLessThan(try tonguePixels(in: shot), visible / 8) }
+                            let file = "\(prefix)_tongue_view_\(angle.rawValue)_\(frame).png"
+                            try XCTUnwrap(shot.pngData()).write(to: directory.appendingPathComponent(file))
+                        }
+                    }
+                    companion.look(from: .front, animated: false)
+                }
                 if index == 1 || index == 6 {
                     for (reaction, time) in [(MarcoMascotView.Motion.stroll, Float(0.5)), (.nuzzle, 0.46),
                                              (.twitch, 0.32), (.peek, 0.52), (.focus, 1), (.lift, 0.9)] {

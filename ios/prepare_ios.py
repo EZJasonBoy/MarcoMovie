@@ -6396,6 +6396,30 @@ def _plant_paw(x: float, y: float, influence: bytes, palette: bytes) -> tuple[by
     return bytes([255-used] + [w for _, w in keep]), bytes([foot] + [j for j, _ in keep])
 
 
+def _bind_ghost_mouth(geometry: bytes, influence: bytes, palette: bytes,
+                      green_linear: float) -> tuple[bytes, bytes, bytes]:
+    """The ghost has no eyebrows. Reuse its vacant channels for a flexible tongue."""
+    if any(w and bone in (22, 23) for w, bone in zip(influence, palette)):
+        raise ValueError("Ghost brow channels must be vacant before binding the tongue")
+    x, y, z = struct.unpack_from("<3f", geometry)
+    if palette[0] == 28:
+        if influence[0] != 255:
+            raise ValueError("Expected a rigid tongue in the source mesh")
+        # Quadratic skin weights along the existing closed surface. Keep the
+        # buried root on 28 and let the middle and tip trail it independently.
+        u = max(0.0, min(1.0, (21.0 - y) / 17.0))
+        root = round(255 * (1 - u)**2)
+        tip = round(255 * u**2)
+        return geometry, bytes((root, 255 - root - tip, tip, 0)), bytes((28, 22, 23, 0))
+    if palette[0] in (1, 2) and z > 35 and -16 < y < 19 and abs(x - 3) < 23:
+        # U is unused on the untextured satin. Store the linear gain needed to
+        # lift the baked contact shadow only when the tongue leaves the chin.
+        fade = min(1.0, (19 - y) / 6, (y + 16) / 7, (23 - abs(x - 3)) / 8)
+        gain = max(0.0, 0.91 / max(green_linear, 0.14) - 1.0) * fade
+        geometry = geometry[:24] + struct.pack("<ff", gain, 0)
+    return geometry, influence, palette
+
+
 def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
     """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
     accessory = raw.startswith(b"MCA1")
@@ -6467,12 +6491,15 @@ def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
         fmt = "<32s4B8s" if painted else "<32s4B"
         planted = animated and not articulated and character in (1, 2, 3, 4, 5, 7)
         for vertex, (geometry, r, g, b, a, *packed) in enumerate(struct.iter_unpack(fmt, data[start:end])):
-            mesh.extend(geometry)
-            mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
             if painted:
                 influence, palette = packed[0][:4], packed[0][4:]
                 if sum(influence) != 255 or max(palette) > (29 if articulated else 17 if animated else 6):
                     raise ValueError("Invalid companion bone palette")
+                if character == 1 and articulated and not accessory:
+                    geometry, influence, palette = _bind_ghost_mouth(geometry, influence, palette, colors[g])
+            mesh.extend(geometry)
+            mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
+            if painted:
                 if planted:
                     # All three corners of a fur triangle retain the root's weights.
                     if kind != 3 or vertex % 3 == 0:
