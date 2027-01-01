@@ -111,6 +111,7 @@ RUNNER_DIR = IOS_DIR / "RunnerProject"
 XCODEPROJ_DIR = RUNNER_DIR / "MarcoMovieIOS.xcodeproj"
 XCSCHEMES_DIR = XCODEPROJ_DIR / "xcshareddata" / "xcschemes"
 ASSETS_DIR = RUNNER_DIR / "Assets.xcassets"
+BUDDY_FONT = "MarcoBuddy-Regular.otf"
 
 MPV_XCFRAMEWORKS_VERSION = "v0.6.0"
 MPV_XCFRAMEWORKS_ASSET = f"libmpv-xcframeworks_{MPV_XCFRAMEWORKS_VERSION}_ios-universal-video-default.tar.gz"
@@ -6743,6 +6744,7 @@ def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNE
         "UIApplicationSupportsIndirectInputEvents": True,
         "UIRequiresFullScreen": False,
         "UILaunchStoryboardName": "LaunchScreen",
+        "UIAppFonts": [BUDDY_FONT],
         "UIBackgroundModes": ["audio"],
         "UIFileSharingEnabled": True,
         "LSSupportsOpeningDocumentsInPlace": True,
@@ -6913,6 +6915,10 @@ def generate_xcodeproj(
             "sourceTree": "<group>",
         },
     )
+    buddy_font_fref = put(
+        _pbx_id(f"fref:{BUDDY_FONT}"),
+        {"isa": "PBXFileReference", "lastKnownFileType": "file", "path": BUDDY_FONT, "sourceTree": "<group>"},
+    )
     launch_fref = put(
         _pbx_id("fref:LaunchScreen.storyboard"),
         {
@@ -6986,6 +6992,7 @@ def generate_xcodeproj(
     )
 
     assets_bfile = put(_pbx_id("bfile:Assets.xcassets"), {"isa": "PBXBuildFile", "fileRef": assets_fref})
+    buddy_font_bfile = put(_pbx_id(f"bfile:{BUDDY_FONT}"), {"isa": "PBXBuildFile", "fileRef": buddy_font_fref})
     launch_bfile = put(_pbx_id("bfile:LaunchScreen.storyboard"), {"isa": "PBXBuildFile", "fileRef": launch_fref})
     jshost_bfile = put(_pbx_id("bfile:js-host"), {"isa": "PBXBuildFile", "fileRef": jshost_fref})
     catpaw_bfile = put(_pbx_id("bfile:catpaw"), {"isa": "PBXBuildFile", "fileRef": catpaw_fref})
@@ -6993,7 +7000,7 @@ def generate_xcodeproj(
     ui_spec_bfile = put(_pbx_id("bfile:ui-spec"), {"isa": "PBXBuildFile", "fileRef": ui_spec_fref})
     media_badges_bfile = put(_pbx_id("bfile:media_badges"), {"isa": "PBXBuildFile", "fileRef": media_badges_fref})
 
-    app_resource_bfiles = [assets_bfile, launch_bfile, jshost_bfile, catpaw_bfile]
+    app_resource_bfiles = [assets_bfile, buddy_font_bfile, launch_bfile, jshost_bfile, catpaw_bfile]
     if shaders_root.is_dir():
         app_resource_bfiles.append(shaders_bfile)
     if ui_spec_root.is_dir():
@@ -7135,7 +7142,7 @@ def generate_xcodeproj(
         _pbx_id("grp:MarcoMovieIOS"),
         {
             "isa": "PBXGroup",
-            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, media_badges_fref, info_fref],
+            "children": app_frefs + [assets_fref, buddy_font_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, media_badges_fref, info_fref],
             "name": "MarcoMovieIOS",
             "sourceTree": "<group>",
         },
@@ -7751,6 +7758,12 @@ def prepare_all(
     copied_shaders = sync_shader_assets()
     copied_ui_spec = sync_ui_spec_assets()
     generate_ios_xcassets()
+    # The two device toolchains and simulator all ship the same OpenType outlines.
+    encoded_font = (IOS_DIR / "Brand" / f"{BUDDY_FONT}.b64").read_bytes()
+    font = base64.b64decode(b"".join(encoded_font.split()), validate=True)
+    if not font.startswith(b"OTTO") or b"MarcoBuddy-Regular" not in font:
+        raise ValueError("Invalid MarcoBuddy wordmark font")
+    (RUNNER_DIR / BUDDY_FONT).write_bytes(font)
     launch_storyboard = generate_launch_storyboard()
     info_plist = generate_info_plist(min_ios=effective_min_ios)
 

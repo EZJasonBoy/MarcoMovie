@@ -431,7 +431,8 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.title = "MarcoBuddy"
+        navigationItem.title = MarcoBuddyWordmark.name
+        navigationItem.titleView = MarcoBuddyWordmark.navigationTitle()
         model.keepsFirstFrame = true
         if !privateSpace, progress.bonus == nil {
             navigationItem.rightBarButtonItem = UIBarButtonItem(title: "兑换", style: .plain, target: self, action: #selector(redeemTapped))
@@ -526,7 +527,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         let locked = !progress.canChoose(id)
         let prompt = locked ? "兑换后将永久选定「\(UserProfile.presetAvatarDisplayName(for: id))」为额外伙伴。每台设备限一次。"
             : "先点选一只未解锁的伙伴，再点兑换。"
-        let alert = UIAlertController(title: "兑换 MarcoBuddy", message: prompt + "\n可将设备码提供给开发者获取本机兑换码。", preferredStyle: .alert)
+        let alert = UIAlertController(title: "兑换额外伙伴", message: prompt + "\n可将设备码提供给开发者获取本机兑换码。", preferredStyle: .alert)
         if locked {
             alert.addTextField { field in
                 field.placeholder = "粘贴 MMBUDDY1.…"
@@ -556,7 +557,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     }
 
     private func notice(_ text: String) {
-        let alert = UIAlertController(title: "MarcoBuddy", message: text, preferredStyle: .alert)
+        let alert = UIAlertController(title: "兑换提示", message: text, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好", style: .default))
         present(alert, animated: true)
     }
@@ -3486,7 +3487,7 @@ private final class MineCompanionCell: UITableViewCell {
     static let reuseIdentifier = "MineCompanionCell"
 
     private let companion = MarcoMascotView(frame: .zero)
-    private let picker = MarcoSecondaryGlassButton(title: "MarcoBuddy", symbolName: "pawprint.fill")
+    private let picker = MarcoSecondaryGlassButton(title: MarcoBuddyWordmark.name, symbolName: "pawprint.fill")
     private let edit = UIButton(type: .system)
     private let greetingIconView = UIImageView()
     private let greetingLabel = UILabel()
@@ -3541,6 +3542,9 @@ private final class MineCompanionCell: UITableViewCell {
         for label in [greetingLabel, nicknameLabel, bioLabel] {
             label.adjustsFontForContentSizeCategory = true
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        picker.titleFontProvider = {
+            UIFontMetrics(forTextStyle: .body).scaledFont(for: MarcoBuddyWordmark.font(16.5), maximumPointSize: 18)
         }
         picker.accessibilityIdentifier = "marco.mine.companion.picker"
         picker.addTarget(self, action: #selector(handleAvatarTap), for: .touchUpInside)
@@ -3601,7 +3605,7 @@ private final class MineCompanionCell: UITableViewCell {
         unopened = progress.selected == nil
         let index = progress.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }
         companion.configure(index: index.map { $0 + 1 } ?? 0)
-        picker.setContent(title: "MarcoBuddy", symbolName: unopened ? "gift.fill" : "pawprint.fill")
+        picker.setContent(title: MarcoBuddyWordmark.name, symbolName: unopened ? "gift.fill" : "pawprint.fill")
         picker.accessibilityLabel = unopened ? "领取 MarcoBuddy" : "切换 MarcoBuddy"
         photoView.image = photo
         photoView.isHidden = photo == nil

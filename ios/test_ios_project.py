@@ -315,6 +315,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             plate = prepare_ios.ASSETS_DIR / f"marco_coat_{index}.imageset" / f"coat_{index}.png"
             self.assertTrue(plate.read_bytes().startswith(b"\x89PNG"))
 
+    def test_buddy_wordmark_in_app_resources(self) -> None:
+        info = plistlib.loads((prepare_ios.RUNNER_DIR / "Info.plist").read_bytes())
+        self.assertIn(prepare_ios.BUDDY_FONT, info["UIAppFonts"])
+        font = (prepare_ios.RUNNER_DIR / prepare_ios.BUDDY_FONT).read_bytes()
+        self.assertTrue(font.startswith(b"OTTO"))
+        self.assertIn(b"MarcoBuddy-Regular", font)
+        project = (prepare_ios.XCODEPROJ_DIR / "project.pbxproj").read_text(encoding="utf-8")
+        self.assertIn(prepare_ios.BUDDY_FONT, project)
+        self.assertGreaterEqual(project.count(prepare_ios._pbx_id("bfile:" + prepare_ios.BUDDY_FONT)), 2)
+
     def test_buddy_paws_stay_planted_while_curling(self) -> None:
         for index in (1, 2, 3, 4, 5, 7):
             name = f"marco_companion_{index}"

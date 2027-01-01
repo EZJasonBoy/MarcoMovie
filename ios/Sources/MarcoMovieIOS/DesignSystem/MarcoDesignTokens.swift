@@ -860,6 +860,12 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
         case onDarkBackdrop
     }
 
+    /// Keep custom lettering when native glass, fallback styling or Dynamic Type changes.
+    var titleFontProvider: (() -> UIFont)? {
+        didSet { rebuildAppearance() }
+    }
+    private var resolvedTitleFont: UIFont { titleFontProvider?() ?? MarcoTypography.bodySemibold }
+
     private var tone: Tone
     private var currentTitleText: String
     private var currentSymbolName: String?
@@ -948,7 +954,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
         if currentTitleText.isEmpty {
             return CGSize(width: max(base.width, 46), height: max(base.height, 46))
         }
-        let textW = ceil((currentTitleText as NSString).size(withAttributes: [.font: MarcoTypography.bodySemibold]).width)
+        let textW = ceil((currentTitleText as NSString).size(withAttributes: [.font: resolvedTitleFont]).width)
         let iconW: CGFloat = currentSymbolName == nil ? 0 : 24
         let insetsW: CGFloat = 30
         let requiredW = max(92, textW + iconW + insetsW + 6)
@@ -995,7 +1001,8 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle ||
+            (titleFontProvider != nil && previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory) {
             rebuildAppearance()
         }
     }
@@ -1014,7 +1021,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             var attrTitle: AttributedString?
             if !isIconOnly {
                 var attr = AttributedString(currentTitleText)
-                attr.font = MarcoTypography.bodySemibold
+                attr.font = resolvedTitleFont
                 attrTitle = attr
             }
 
@@ -1057,7 +1064,7 @@ public final class MarcoSecondaryGlassButton: UIButton, UIPointerInteractionDele
             tintColor = foreground
             setTitleColor(foreground, for: .normal)
             setTitle(isIconOnly ? nil : currentTitleText, for: .normal)
-            titleLabel?.font = MarcoTypography.bodySemibold
+            titleLabel?.font = resolvedTitleFont
             titleLabel?.numberOfLines = 1
             titleLabel?.lineBreakMode = .byTruncatingTail
             setImage(symbol, for: .normal)

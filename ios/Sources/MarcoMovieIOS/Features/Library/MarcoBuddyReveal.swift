@@ -3,6 +3,40 @@ import UIKit
 import MarcoIOSCore
 import CoreImage
 
+/// The embedded OpenType subset contains only the letters of this product name.
+/// Other text, including Chinese characters, retains the system's text styles.
+@MainActor
+enum MarcoBuddyWordmark {
+    static let name = "MarcoBuddy"
+    static func font(_ size: CGFloat) -> UIFont {
+        UIFont(name: "MarcoBuddy-Regular", size: size) ?? .systemFont(ofSize: size, weight: .semibold)
+    }
+
+    static func navigationTitle() -> UILabel {
+        let label = UILabel()
+        label.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: font(20), maximumPointSize: 24)
+        label.text = name
+        label.adjustsFontForContentSizeCategory = true
+        label.textAlignment = .center
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.75
+        label.accessibilityTraits = .header
+        label.accessibilityIdentifier = "marco.buddy.wordmark"
+        label.sizeToFit()
+        return label
+    }
+
+    static func prompt() -> NSAttributedString {
+        let text = NSMutableAttributedString(string: "轻擦白色外壳，唤醒 ", attributes: [
+            .font: UIFont.preferredFont(forTextStyle: .headline)
+        ])
+        text.append(NSAttributedString(string: name, attributes: [
+            .font: UIFontMetrics(forTextStyle: .headline).scaledFont(for: font(18), maximumPointSize: 25)
+        ]))
+        return text
+    }
+}
+
 /// One timeline owns both stages. No animation clock runs while waiting for a finger.
 final class MarcoBuddyReveal: UIView {
     private weak var origin: MarcoMascotView?
@@ -187,7 +221,7 @@ final class MarcoBuddyReveal: UIView {
         buddy.center = focus
         buddy.alpha = 1
         veil.isUserInteractionEnabled = true
-        instruction.text = "轻轻擦去白色外壳，唤醒你的 MarcoBuddy"
+        instruction.attributedText = MarcoBuddyWordmark.prompt()
         instruction.alpha = 1
         skip.setTitle("直接揭晓", for: .normal)
         UIAccessibility.post(notification: .screenChanged, argument: instruction)
