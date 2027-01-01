@@ -379,6 +379,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                 # Eyelids and individual fur fibres are surface overlays.
                 if joint == 10 and kind != 3:
                     materials.add(kind)
+                    if 11 <= index <= 18:
+                        # All clothing is below the face. Catch detached head
+                        # details that only appear when the helmet is removed.
+                        self.assertLess(max(y for (y,) in struct.iter_unpack(
+                            "<4xf40x", mesh[offset:offset+48*count])), 12, index)
                     remap = []
                     for k in range(count):
                         a = offset + k*48

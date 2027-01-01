@@ -623,6 +623,11 @@ def skirt(x, t, length, ruffle, phase):
         + phase
         + 1.32 * np.sin(3 * x)
     )
+    # Tuck the entire upper edge into the lower collar, including the back.
+    # Fade the correction before the hem so its trim and folds keep their shape.
+    neck = -11 - 5 * np.cos(x) + 2.2 * np.sin(3 * x + 0.2) + 1.5 * np.sin(2 * x)
+    rim = -11 - 6 * np.cos(x) ** 2 + phase + 1.32 * np.sin(3 * x)
+    y += (neck - rim) * (1 - t) ** 2
     radius = 3.85 + 3.5 * t + 1.96 * np.cos(x * 12) * t
     return tailored(x, y, radius)
 
@@ -1368,6 +1373,9 @@ if look == 10:
     pipe("Mic", [(-69, 38, 9), (-65, 26, 32), (-48, 17, 53), (-30, 14, 57)], 1.3, carbon, head)
     squash("Mouthpiece", (-30, 14, 58), (8, 3.85, 4), carbon, head, -12)
 
+    for h0 in [0, 6, 12]:
+        pipe("Vent", [(-16, 51 + h0, -56), (0, 51 + h0, -58), (16, 51 + h0, -56)], 2.1, carbon, head)
+
     def flight(a, t):
         d = np.abs(a)
         m = mix(tint("e4f4fc"), tint("254ec1"), step(0.32, 0.37, d) + 0 * t)
@@ -1376,9 +1384,7 @@ if look == 10:
         return mix(m, tint("101b36"), step(0.8, 0.89, t))
 
     piece = 18
-    flightAt = jacket(carbon, 39, flight)
-    for h0 in [0, 6, 12]:
-        pipe("Vent", [(-16, 51 + h0, -56), (0, 51 + h0, -58), (16, 51 + h0, -56)], 2.1, carbon, head)
+    jacket(carbon, 39, flight)
     for w, y, r, m in [(5, -7, 7, carbon), (10, -10, 5, titanium), (14, -10, 1.75, neon)]:
         trim("Scarf ring", lambda a: tailored(a, y - 9 * np.cos(a), w), r, m, spine, 162)
     for j, co in enumerate([carbon, neon, indigo]):
