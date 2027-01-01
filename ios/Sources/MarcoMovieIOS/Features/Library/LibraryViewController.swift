@@ -387,7 +387,7 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
         isAccessibilityElement = true
         accessibilityTraits = selected ? [.button, .selected] : [.button]
         accessibilityLabel = MineAvatarArtworkRenderer.displayName(for: presetId)
-        accessibilityValue = locked ? "未解锁，可预览" : (active ? "当前伙伴" : "可选择")
+        accessibilityValue = locked ? "未解锁，可预览" : (active ? "当前装扮" : "可选择")
         accessibilityIdentifier = "marco.mine.avatar_preset.\(presetId)"
         avatarImageView.image = MineAvatarArtworkRenderer.presetImage(for: presetId, pointSize: 60)
         nameLabel.text = MineAvatarArtworkRenderer.displayName(for: presetId)
@@ -405,7 +405,7 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
 }
 
 private final class PresetAvatarPickerViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
-    private let presets = UserProfile.presetAvatarIds
+    private let presets = MascotProgress.wardrobeIDs
     private var progress: MascotProgress
     var redeem: ((String, String) throws -> MascotProgress)?
     var replay: (() -> Void)?
@@ -418,7 +418,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     private let name = UILabel()
     private let detail = UILabel()
     private let totals = UILabel()
-    private let choose = MarcoPrimaryButton(title: "选为伙伴")
+    private let choose = MarcoPrimaryButton(title: "穿上装扮")
     private var collectionView: UICollectionView!
 
     init(initial: String, progress: MascotProgress, privateSpace: Bool, onSelect: @escaping (String) -> Bool) {
@@ -477,7 +477,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         rewatch.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         rewatch.titleLabel?.adjustsFontForContentSizeCategory = true
         rewatch.accessibilityLabel = "重温初遇"
-        rewatch.accessibilityHint = "重播首次领取动画，不会重新抽取或更换伙伴"
+        rewatch.accessibilityHint = "回看素身小幽灵的初遇动画，结束后恢复当前装扮"
         rewatch.accessibilityIdentifier = "marco.buddy.replay"
         rewatch.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
         let inspect = UIButton(type: .system)
@@ -486,7 +486,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         inspect.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         inspect.titleLabel?.adjustsFontForContentSizeCategory = true
         inspect.accessibilityIdentifier = "marco.buddy.inspect"
-        inspect.accessibilityLabel = "全角度查看当前伙伴"
+        inspect.accessibilityLabel = "全角度查看当前装扮"
         inspect.addTarget(self, action: #selector(inspectTapped), for: .touchUpInside)
         let tools = UIStackView(arrangedSubviews: [inspect, rewatch])
         tools.spacing = 24
@@ -528,7 +528,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         let selected = previewID == progress.selected
         let unlocked = progress.canChoose(previewID)
         name.text = UserProfile.presetAvatarDisplayName(for: previewID)
-        model.configure(index: (presets.firstIndex(of: previewID) ?? 0) + 1)
+        model.configure(index: (UserProfile.presetAvatarIds.firstIndex(of: previewID) ?? 0) + 1)
         let minutes = progress.milliseconds / 60_000
         totals.text = privateSpace ? "隐私空间的播放不计入解锁进度" :
             "已观看 \(minutes / 60) 小时 \(minutes % 60) 分钟"
@@ -537,15 +537,20 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             detail.text = privateSpace ? "在普通空间累计观看 \(hours) 小时解锁" :
                 "累计 \(hours) 小时解锁 · 还差 \(remaining / 60) 小时 \(remaining % 60) 分钟"
         } else {
-            detail.text = selected ? "正在陪你观影" : "已解锁，可随时换回"
+            if previewID == MascotProgress.plainID {
+                detail.text = "小幽灵的初始模样 · 累计观影解锁装扮"
+            } else {
+                detail.text = selected ? "正在穿戴" : "已解锁，可随时换回"
+            }
         }
         if pendingVoucher != nil {
-            detail.text = "兑换码有效，选择一只未解锁的伙伴"
-            choose.setContent(title: unlocked ? "请选择带锁的伙伴" : "兑换「\(name.text ?? "")」", symbolName: "gift.fill")
+            detail.text = "兑换码有效，选择一套未解锁的装扮"
+            choose.setContent(title: unlocked ? "请选择带锁的装扮" : "兑换「\(name.text ?? "")」", symbolName: "gift.fill")
             choose.isEnabled = !unlocked
         } else {
-            choose.setContent(title: selected ? "当前伙伴" : (unlocked ? "选为伙伴" : "尚未解锁"),
-                              symbolName: selected ? "checkmark" : (unlocked ? "heart" : "lock.fill"))
+            let action = previewID == MascotProgress.plainID ? "换回素身" : "穿上装扮"
+            choose.setContent(title: selected ? "当前装扮" : (unlocked ? action : "尚未解锁"),
+                              symbolName: selected ? "checkmark" : (unlocked ? "tshirt" : "lock.fill"))
             choose.isEnabled = !selected && unlocked
         }
         rewatch.isEnabled = pendingVoucher == nil
@@ -555,7 +560,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     @objc private func closeTapped() { dismiss(animated: true) }
 
     @objc private func inspectTapped() {
-        guard let slot = presets.firstIndex(of: previewID) else { return }
+        guard let slot = UserProfile.presetAvatarIds.firstIndex(of: previewID) else { return }
         let viewer = UINavigationController(rootViewController: BuddyOrbitViewController(slot: slot + 1))
         viewer.modalPresentationStyle = .fullScreen
         present(viewer, animated: true)
@@ -575,7 +580,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             refreshPreview()
             return
         }
-        let alert = UIAlertController(title: "输入兑换码", message: "验证后可自选一只未解锁的伙伴，每台设备限一次。", preferredStyle: .alert)
+        let alert = UIAlertController(title: "输入兑换码", message: "验证后可自选一套未解锁的装扮，每台设备限一次。", preferredStyle: .alert)
         alert.addTextField { field in
             field.placeholder = "输入或粘贴兑换码"
             field.accessibilityIdentifier = "marco.buddy.voucher"
@@ -609,7 +614,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         let id = previewID
         guard !privateSpace, progress.bonus == nil, !progress.canChoose(id) else { return }
         let title = "兑换「\(UserProfile.presetAvatarDisplayName(for: id))」？"
-        let alert = UIAlertController(title: title, message: "确认后将使用本机唯一的额外名额，无法更换兑换对象。", preferredStyle: .alert)
+        let alert = UIAlertController(title: title, message: "确认后将使用本机唯一的额外名额，兑换后无法改选其他装扮。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "再看看", style: .cancel))
         alert.addAction(UIAlertAction(title: "确认兑换", style: .default) { [weak self] _ in
             guard let self, let redeem = self.redeem else { return }
@@ -3708,8 +3713,8 @@ private final class MineCompanionCell: UITableViewCell {
         unopened = progress.selected == nil
         let index = progress.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }
         companion.configure(index: index.map { $0 + 1 } ?? 0)
-        picker.setContent(title: MarcoBuddyWordmark.name, symbolName: unopened ? "gift.fill" : "pawprint.fill")
-        picker.accessibilityLabel = unopened ? "领取 MarcoBuddy" : "切换 MarcoBuddy"
+        picker.setContent(title: MarcoBuddyWordmark.name, symbolName: unopened ? "gift.fill" : "tshirt.fill")
+        picker.accessibilityLabel = unopened ? "领取 MarcoBuddy" : "打开 MarcoBuddy 衣橱"
         photoView.image = photo
         photoView.isHidden = photo == nil
         edit.setImage(photo == nil ? UIImage(systemName: "pencil") : nil, for: .normal)
@@ -5602,10 +5607,10 @@ public final class LibraryViewController: UIViewController,
         }
         picker.replay = { [weak self] in
             guard let self, self.store.isPrivacySpaceUnlocked == privateSpace,
-                  let first = progress.starter,
+                  progress.starter != nil,
                   let cell = self.tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? MineCompanionCell
             else { return }
-            cell.reveal(first, replay: true) { [weak self] in
+            cell.reveal(MascotProgress.plainID, replay: true) { [weak self] in
                 self?.refreshProfileCardGreetingSilently()
             }
         }

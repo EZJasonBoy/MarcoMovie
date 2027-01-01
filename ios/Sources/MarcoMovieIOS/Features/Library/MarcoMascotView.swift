@@ -216,7 +216,7 @@ final class MarcoMascotView: UIView {
         rig = model
         accessibilityLabel = index == 0 ? "MarcoBuddy 礼盒" :
             UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1])
-        accessibilityHint = index == 0 ? "轻点两下，随机抽取你的伙伴" : "轻点两下和伙伴互动"
+        accessibilityHint = index == 0 ? "轻点两下，迎接小幽灵" : "轻点两下和小幽灵互动"
         setNeedsLayout()
         stage.setNeedsDisplay()
         scheduleIdle()
@@ -235,7 +235,7 @@ final class MarcoMascotView: UIView {
             self?.isHidden = false
             self?.scheduleIdle()
             MarcoHaptics.success()
-            let message = replay ? "重播结束" : "抽到了" + (self?.accessibilityLabel ?? "新伙伴")
+            let message = replay ? "重播结束" : "已领取小幽灵"
             UIAccessibility.post(notification: .announcement, argument: message)
         }
         window.addSubview(ceremony)
@@ -882,9 +882,7 @@ private final class CompanionRig {
         func look(_ x: Float, _ y: Float) {
             for i in 20...21 {
                 let sign: Float = i == 20 ? -1 : 1
-                let spacing: Float = [0,27,27,30,27,25.68,25.6,30,29.43][index]
-                let p = V(sign * spacing, [0,45,45,45,45,41,47,45,38][index],
-                          [0,48,50,46,45,44,37,45,65][index])
+                let p = V(sign * 25.6, 47, 37)
                 pose[i] = pose[i] * around(p,vertical,0.12*x) * around(p,pitchAxis,-0.08*y)
             }
             face(around(.zero,vertical,0.30*x) * around(.zero,pitchAxis,-0.18*y))
@@ -937,7 +935,7 @@ private final class CompanionRig {
                 let reach = sin(Float.pi * (t-0.345) / 0.31)
                 look(-reach,-reach)
                 face(around(.zero,roll,0.15*reach))
-                let arm = around(V(-47,-14,-1),roll,(index == 6 ? -0.29 : -0.64)*reach)
+                let arm = around(V(-47,-14,-1),roll,-0.29 * reach)
                 for i in [3,5,7] { pose[i] = arm * pose[i] }
             }
         default: break

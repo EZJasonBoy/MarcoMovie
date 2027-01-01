@@ -327,7 +327,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
-        var dark = 0, bright = 0, chromatic = 0, torso = 0
+        var dark = 0, bright = 0, chromatic = 0, torso = 0, warm = 0
         for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 3] > 230 {
             let r = Int(pixels[i]), g = Int(pixels[i + 1]), b = Int(pixels[i + 2])
             // CGContext's bottom-up rows 28...40 cover the torso. A
@@ -337,11 +337,17 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             if max(r, g, b) < 125 { dark += 1 }
             if max(r, g, b) > 145 { bright += 1 }
             if max(r, g, b) - min(r, g, b) > 18 { chromatic += 1 }
+            if r > 100 && r - b > 35 && r - g > 18 { warm += 1 }
         }
         XCTAssertGreaterThan(torso, 175, "Missing body on companion \(index)")
         XCTAssertGreaterThan(dark, 35, "Missing dark details on companion \(index)")
         XCTAssertGreaterThan(bright, 35, "Missing highlights on companion \(index)")
-        XCTAssertGreaterThan(chromatic, 80, "Missing color on companion \(index)")
+        if index == 1 {
+            // The uncostumed ghost's color comes from the tongue and blush.
+            XCTAssertGreaterThan(warm, 12, "Missing color on the ghost's face")
+        } else {
+            XCTAssertGreaterThan(chromatic, 80, "Missing color on companion \(index)")
+        }
     }
 
     private func countOpaquePixels(_ image: UIImage) -> Int {
@@ -3201,6 +3207,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 await settle(seconds: 4.65)
                 XCTAssertNil(ceremony.window)
                 let starter = try XCTUnwrap(store.storage.mascotProgress(config: store.config).starter)
+                XCTAssertEqual(starter, MascotProgress.plainID)
+                XCTAssertEqual(companion.displayedIndex, 1)
                 XCTAssertEqual(companion.accessibilityLabel, UserProfile.presetAvatarDisplayName(for: starter))
                 try await captureWindow(window, filename: "\(prefix)_mine_draw.png", settleSeconds: 0.20)
             }
@@ -3238,7 +3246,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                                              (.twitch, 0.32), (.peek, 0.52), (.focus, 1), (.lift, 0.9)] {
                         let response = companion.sampleReactionForTesting(reaction, t: time)
                         if reaction == .nuzzle {
-                            // The duck closes both eyes. A dark iris is deliberately absent.
+                            // The ghost closes both eyes. A dark iris is deliberately absent.
                             XCTAssertGreaterThan(countOpaquePixels(response), countOpaquePixels(portrait) / 2)
                         } else {
                             try assertCompanionRendered(response, index: index)

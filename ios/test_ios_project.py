@@ -365,14 +365,14 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
             offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
             vertices, directed = {}, set()
-            batches = 0
+            materials = set()
             while offset < len(mesh):
                 joint, kind, count, indices = struct.unpack_from("<BBHI", mesh, offset)
                 offset += 8
                 end = offset + count * (72 if joint == 10 else 48)
                 # Eyelids and individual fur fibres are surface overlays.
                 if joint == 10 and kind != 3:
-                    batches += 1
+                    materials.add(kind)
                     remap = []
                     for k in range(count):
                         a = offset + k*48
@@ -387,7 +387,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                             self.assertNotIn((u,v), directed, index)
                             directed.add((u,v))
                 offset = end + 2*indices
-            self.assertGreaterEqual(batches, 3, index)
+            # Satin and eyes on the bare ghost, plus a textile on each costume.
+            self.assertEqual(materials, {0, 2} if index == 1 else {0, 2, 4}, index)
             self.assertTrue(all((b,a) in directed for a,b in directed), index)
 
     def test_direct_buddy_code_issuer(self) -> None:
@@ -413,28 +414,39 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertEqual((values["v"], values["extra"], values["exp"]), (2,1,0))
         self.assertRegex(values["id"], r"^[0-9a-f]{32}$")
 
-    def test_buddy_paws_stay_planted_while_curling(self) -> None:
-        for index in (1, 2, 3, 4, 5, 7):
+    def test_wardrobe_keeps_one_floating_hem_and_shared_bindings(self) -> None:
+        reference = None
+        for index in range(1, 9):
             name = f"marco_companion_{index}"
             mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
             start = 8 + struct.unpack_from("<I", mesh, 4)[0]
             joint, kind, count, _ = struct.unpack_from("<BBHI", mesh, start)
-            articulated = mesh.startswith(b"MCM8")
-            self.assertEqual((joint, kind), (10, 0 if articulated else 1))
+            self.assertEqual((joint, kind), (10, 0))
             body = start + 8
-            sole = struct.unpack_from("<f", mesh, 52)[0] + 6 if articulated else -136
             weights = body + count * 48
             palette = weights + count * 16
-            paws = [0, 0]
+            hem = []
+            moving = [0, 0]
             for i in range(count):
-                x, y = struct.unpack_from("<ff", mesh, body + i * 48)
-                if y > sole:
+                point = struct.unpack_from("<3f", mesh, body + i * 48)
+                x, y, _ = point
+                if y >= -84:
                     continue
                 side = int(x >= 0)
-                paws[side] += 1
-                self.assertEqual(struct.unpack_from("<4f", mesh, weights + i * 16), (1, 0, 0, 0))
-                self.assertEqual(struct.unpack_from("<H", mesh, palette + i * 8)[0], 16 + side)
-            self.assertGreater(min(paws), 10)
+                w = struct.unpack_from("<4f", mesh, weights + i * 16)
+                joints = struct.unpack_from("<4H", mesh, palette + i * 8)
+                self.assertEqual(joints, (1, 3 + side, 0, 0))
+                self.assertAlmostEqual(sum(w), 1)
+                if .05 < w[1] < .95:
+                    moving[side] += 1
+                hem.append((point, w, joints))
+            self.assertGreater(min(moving), 100)
+            self.assertGreater(len(hem), 2000)
+            if reference is None:
+                reference = hem
+            self.assertEqual(hem, reference, index)
+
+    def test_legacy_paw_binding(self) -> None:
         for y in range(-111, -137, -1):
             weights, ids = prepare_ios._plant_paw(-60, y, bytes([160, 65, 30, 0]), bytes([0, 14, 16, 1]))
             self.assertEqual(sum(weights), 255)

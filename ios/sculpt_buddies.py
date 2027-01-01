@@ -1,11 +1,11 @@
-"""MarcoBuddy character studio | Blender 5.2, NumPy, SciPy.
+"""MarcoBuddy satin wardrobe | Blender 5.2, NumPy, SciPy.
 Run offline with Python 3.13 and bpy 5.2, numpy and scipy. No Blender
 dependencies are required by prepare_ios.py, the app or the CI build.
-Set BUDDY to the cast index (1..8) and BUDDY_OUT to a scratch directory.
-Cast order: sprout duck, berry rabbit, aviator bear, lime dragon, penguin,
-checker ghost, cloud elephant, spring whale. Keep slot numbers stable.
-Copy buddy-N.mesh.b64 to Resources/companions/marco_companion_N.mesh.b64.
-For portraits render 0_0_2_1 at SIZE=640 SAMPLES=16 and downsample to
+Set BUDDY to the outfit slot (1..8) and BUDDY_OUT to a scratch directory.
+Asset slots: bare ghost, moth, popcorn, jellyfish, cat, checker beanie,
+pilot, magician. See MascotProgress.wardrobeIDs for presentation order.
+Copy suit-N.mesh.b64 to Resources/companions/marco_companion_N.mesh.b64.
+For portraits render 0_0_2_1 at SIZE=620 SAMPLES=14 and downsample to
 256x256. Slot 6 retains the original illustration as the profile avatar.
 EXPORT=1 writes the mobile rig. SAVE=1 saves the animated .blend instead.
 Additional arguments: yaw_pitch_closeup_frame, e.g. -35_5_0_60.
@@ -149,21 +149,15 @@ def pipe(name, pts, r, m, par, sides=12, n=42):
 
 # All objects are authored in one rest space, Y up and +Z facing the user.
 # The same weights bend the source surfaces for Cycles and for SceneKit.
+look = int(os.environ.get("BUDDY", "6"))
+assert 1 <= look <= 8
 
-buddy = int(os.environ.get("BUDDY", "6"))
-assert 1 <= buddy <= 8
-floaty = buddy in (6, 8)
-floor_y = -107 if floaty else -120
-center_y = [0, 12, 18, 10, 13, 9, 22, 9, 19][buddy]
+floor_y = -107
+center_y = 22
 
 
 def shape(p):
     x, y, z = np.moveaxis(np.asarray(p, dtype=float), -1, 0)
-    # The whale swims nearly horizontal, the penguin has a low, wide stance.
-    if buddy == 8:
-        return vec(x * 1.09, y * 0.84, z * 1.16)
-    if buddy == 5:
-        return vec(x * 1.07, np.where(y < 0, y, y * 0.91), z)
     return vec(x, y, z)
 
 
@@ -211,14 +205,6 @@ def arch(name, p, r, m, par, u, v):
     return pipe(name, p + np.cos(a) * u + np.sin(a) * v, r, m, par, 14, 90)
 
 
-def skin(name, p, r, m, par, sx=1, sz=1):
-    # Rounded cross sections sharing a continuous contour down the limb.
-    q = pipe(name, p, r, None, par, 44, 54)
-    mid = q.mean(axis=1, keepdims=True)
-    q = mid + (q - mid) * [sx, 1, sz]
-    return geo(name, q, grid(q), m, par)
-
-
 hips = pivot("Pelvis", (0, -71, -4))
 spine = pivot("Sternum", (0, -57, 0), hips)
 head = pivot("Neck", (0, 0, 0), spine)
@@ -243,7 +229,7 @@ for s in [-1, 1]:
     knee = pivot("Knee", (s * 26, -92, 2), hip)
     ankle = pivot("Ankle", (s * 27, -108, 3), knee)
     legs.append((hip, knee, ankle))
-base = ["", "ffcb4c", "ffbdc6", "be805b", "9bdb8d", "34435b", "f9fcff", "b1a0eb", "80d4ed"][buddy]
+base = "f9fcff"
 coat = swatch(base, 0.395, 0.13)
 skin_shader = coat.node_tree.nodes["Principled BSDF"]
 skin_shader.inputs["Sheen Roughness"].default_value = 0.44
@@ -256,8 +242,8 @@ skin_shader.inputs["Coat Roughness"].default_value = 0.35
 # come from the deformed mesh, so folds catch light as the camera moves.
 weave = coat.node_tree
 sheen = node(weave, "BsdfAnisotropic")
-sheen.inputs["Color"].default_value = (0.145, 0.165, 0.19, 1) if buddy == 6 else (0.113, 0.131, 0.148, 1)
-sheen.inputs["Roughness"].default_value = 0.412 if buddy == 6 else 0.416
+sheen.inputs["Color"].default_value = (0.145, 0.165, 0.19, 1)
+sheen.inputs["Roughness"].default_value = 0.412
 sheen.inputs["Anisotropy"].default_value = 0.49
 sheen.inputs["Tangent"].default_value = (0, 0, 1)
 add = node(weave, "AddShader")
@@ -280,75 +266,7 @@ spark.node_tree.nodes["Principled BSDF"].inputs["Emission Color"].default_value 
 spark.node_tree.nodes["Principled BSDF"].inputs["Emission Strength"].default_value = 0.65
 gold = swatch("ffbe48", 0.33, 0.03, 0.33)
 # Radius profile: hairless flowing silhouettes, including a single ghost cloak.
-shells = [
-    [
-        (-94, 1, 1),
-        (-90, 29, 25),
-        (-76, 50, 43),
-        (-56, 56, 49),
-        (-24, 53, 47),
-        (-6, 51, 45),
-        (19, 60, 54),
-        (42, 63, 57),
-        (66, 59, 53),
-        (91, 45, 41),
-        (104, 25, 24),
-        (109, 0.25, 0.25),
-    ],
-    [
-        (-92, 0.2, 0.2),
-        (-87, 25, 24),
-        (-69, 47, 44),
-        (-39, 51, 46),
-        (-11, 45, 41),
-        (4, 54, 47),
-        (29, 66, 57),
-        (48, 66, 59),
-        (70, 60, 54),
-        (91, 45, 42),
-        (104, 24, 23),
-        (108, 0.2, 0.2),
-    ],
-    [
-        (-95, 0.2, 0.2),
-        (-87, 35, 27),
-        (-64, 52, 46),
-        (-36, 51, 46),
-        (-10, 46, 43),
-        (10, 59, 50),
-        (31, 67, 56),
-        (51, 66, 56),
-        (76, 59, 52),
-        (95, 42, 40),
-        (107, 22, 23),
-        (110, 0.2, 0.2),
-    ],
-    [
-        (-95, 0.2, 0.2),
-        (-88, 34, 30),
-        (-64, 56, 52),
-        (-33, 60, 53),
-        (-7, 57, 50),
-        (30, 61, 54),
-        (54, 61, 54),
-        (75, 56, 50),
-        (95, 40, 39),
-        (105, 22, 22),
-        (108, 0.2, 0.2),
-    ],
-    [
-        (-99, 0.2, 0.2),
-        (-93, 38, 27),
-        (-80, 56, 46),
-        (-54, 63, 53),
-        (-18, 61, 52),
-        (22, 58, 52),
-        (47, 58, 53),
-        (72, 53, 48),
-        (94, 40, 36),
-        (106, 20, 18),
-        (109, 0.2, 0.2),
-    ],
+profile = np.array(
     [
         (-99, 0.2, 0.2),
         (-94, 39, 32),
@@ -361,48 +279,19 @@ shells = [
         (39, 56, 49),
         (54, 54.9, 48),
         (76, 52.5, 44),
-        (94, 41, 38),
-        (108, 25, 23),
+        (94, 42, 38),
+        (102, 33, 30),
+        (108, 22, 20),
+        (111, 11, 10),
         (112, 0.2, 0.2),
-    ],
-    [
-        (-94, 0.2, 0.2),
-        (-88, 35, 29),
-        (-64, 52, 45),
-        (-39, 52, 46),
-        (-9, 46, 42),
-        (9, 56, 50),
-        (34, 63, 56),
-        (54, 62, 54),
-        (79, 53, 47),
-        (95, 39, 35),
-        (107, 17, 17),
-        (109, 0.2, 0.2),
-    ],
-    [
-        (-94, 0.2, 0.2),
-        (-86, 38, 31),
-        (-63, 58, 54),
-        (-40, 67, 60),
-        (-6, 72, 66),
-        (28, 72, 66),
-        (52, 68, 61),
-        (78, 57, 52),
-        (99, 38, 34),
-        (107, 21, 20),
-        (110, 0.2, 0.2),
-    ],
-]
-profile = np.array(shells[buddy - 1])
+    ]
+)
 curve = PchipInterpolator(profile[:, 0], profile[:, 1:], extrapolate=True)
 
 
 def relief(x, y):
     # Sculpt facial planes into the hull. The ogee profile of the cloth falls
     # in longitudinal folds, leaving cheek volume in front of the eye sockets.
-    if buddy != 6:
-        return 0.0
-
     def lens(cx, cy, rx, ry):
         return np.exp(-(((np.abs(x) - cx) / rx) ** 2) - ((y - cy) / ry) ** 2)
 
@@ -428,58 +317,57 @@ y = profile[0, 0] + (profile[-1, 0] - profile[0, 0]) * (0.5 - 0.5 * np.cos(v))
 w, d = np.moveaxis(curve(y), -1, 0)
 u = np.linspace(-pi, pi, 220, endpoint=False)[None, :]
 q = vec(w * np.sin(u), y, d * np.cos(u))
-if buddy == 6:
-    a = np.clip((-y - 4) / 85, 0, 1) ** 1.55 * step(0, 52, w)
-    q[:, :, 2] += relief(q[:, :, 0], y) * step(0, 18, q[:, :, 2])
-    # Curved pleats run around the body, softening toward the face.
-    grain = 7 * u + 1.22 * np.sin(u * 3 + y * 0.023) + 0.24 * np.sin(u * 4 - y * 0.041)
-    pleat = (3.75 * np.sin(grain + 0.45) + 1.04 * np.sin(2 * grain - 0.34)) * step(24, -44, y)
-    q[:, :, 2] += pleat * np.cos(u)
-    q[:, :, 0] += pleat * np.sin(u)
-    # Extend an unbroken bell-shaped mantle from the cheeks into the hem.
-    wings = step(18, -48, y) * step(-107, -69, y)
-    focus = np.exp(-(((np.cos(u) - 0.27) / 0.41) ** 2))
-    q[:, :, 0] += (22 * focus + 4) * np.sin(u) * wings
-    q[:, :, 2] += (12 * focus - 5 * np.cos(6 * u)) * wings
-    q[:, :, 2] -= 7.9 * np.exp(-(((np.cos(u) - 0.56) / 0.095) ** 2)) * step(6, -25, y) * step(-95, -48, y)
-    q[:, :, 1] -= 7 * focus * wings
-    q[:, :, 0] *= 1 + 0.077 * np.sin(6 * u) * a
-    q[:, :, 2] *= 1 + 0.09 * np.sin(6 * u) * a
-    q[:, :, 1] += a * (7 * np.sin(5 * u + 0.38) + 1.3 * np.cos(9 * u))
-if buddy == 8:
-    q[:, :, 2] -= 14 * np.exp(-(((y + 46) / 31) ** 2)) * np.maximum(0, -np.cos(u)) ** 3
+a = np.clip((-y - 4) / 85, 0, 1) ** 1.55 * step(0, 52, w)
+q[:, :, 2] += relief(q[:, :, 0], y) * step(0, 18, q[:, :, 2])
+# Curved pleats run around the body, softening toward the face.
+grain = 7 * u + 1.22 * np.sin(u * 3 + y * 0.023) + 0.24 * np.sin(u * 4 - y * 0.041)
+pleat = (3.75 * np.sin(grain + 0.45) + 1.04 * np.sin(2 * grain - 0.34)) * step(24, -44, y)
+q[:, :, 2] += pleat * np.cos(u)
+q[:, :, 0] += pleat * np.sin(u)
+# Extend an unbroken bell-shaped mantle from the cheeks into the hem.
+wings = step(18, -48, y) * step(-107, -69, y)
+focus = np.exp(-(((np.cos(u) - 0.27) / 0.41) ** 2))
+q[:, :, 0] += (22 * focus + 4) * np.sin(u) * wings
+q[:, :, 2] += (12 * focus - 5 * np.cos(6 * u)) * wings
+q[:, :, 2] -= 7.9 * np.exp(-(((np.cos(u) - 0.56) / 0.095) ** 2)) * step(6, -25, y) * step(-95, -48, y)
+q[:, :, 1] -= 7 * focus * wings
+q[:, :, 0] *= 1 + 0.077 * np.sin(6 * u) * a
+q[:, :, 2] *= 1 + 0.09 * np.sin(6 * u) * a
+q[:, :, 1] += a * (7 * np.sin(5 * u + 0.38) + 1.3 * np.cos(9 * u))
 x, y, z = q.transpose(2, 0, 1)
 pigment = np.broadcast_to(tint(base), q.shape)
 facebase = coat
-if buddy != 6:
-    bib = np.hypot(x / (58 if buddy in (8, 5) else 39), (y + 52) / (57 if buddy in (8, 5) else 37))
-    if buddy == 5:
-        bib = np.minimum(bib, np.hypot((abs(x) - 19) / 31, (y - 30) / 46))
-        bib = np.minimum(bib, np.hypot(x / 48, (y - 1) / 54))
-    pigment = mix(pigment, tint("fffaef"), step(1.025, 0.94, bib) * step(0, 25, z))
-    if buddy == 5:
-        facebase = softWhite
-eyeY = 47.0 if buddy == 6 else 45
-eyeX = {6: 25.6, 3: 30, 7: 30, 5: 24}.get(buddy, 27)
+eyeY = 47.0
+eyeX = 25.6
 rouge = np.exp(-(((abs(x) - eyeX - 9) / 9.58) ** 2) - ((y - eyeY + 19.5) / 9.32) ** 2) * step(0, 26, z)
-pigment = mix(pigment, tint("ff9566" if buddy == 6 else "ff7972"), rouge * 0.88)
-if buddy == 6:
-    # Soft ambient occlusion under the cuff and tongue. This is a vertex
-    # gradient, also visible in the app; it contains no image of the face.
-    top = np.exp(-np.square((y - 72 + 21 * (x / 57) ** 2) / 9.5))
-    mouth = np.exp(-np.square((x - 4) / 12) - np.square((y - 4) / 8)) * step(15, 45, z)
-    socket = np.hypot((abs(x) - eyeX) / 10.3, (y - eyeY) / 12.9)
-    shade = np.exp(-(((socket - 0.95) / 0.23) ** 2)) * step(18, 26, z) * step(39, 54, y)
-    pigment = pigment * (1 - 0.34 * shade - 0.54 * top - 0.65 * mouth - 0.097 * step(22, 52, x))[..., None]
+pigment = mix(pigment, tint(("ff9566")), rouge * 0.88)
+# Soft ambient occlusion under the cuff and tongue. This is a vertex
+# gradient, also visible in the app; it contains no image of the face.
+top = np.exp(-np.square((y - 72 + 21 * (x / 57) ** 2) / 9.5))
+mouth = np.exp(-np.square((x - 4) / 12) - np.square((y - 4) / 8)) * step(15, 45, z)
+socket = np.hypot((abs(x) - eyeX) / 10.3, (y - eyeY) / 12.9)
+shade = np.exp(-(((socket - 0.95) / 0.23) ** 2)) * step(18, 26, z) * step(39, 54, y)
+pigment = (
+    pigment
+    * (
+        1
+        - 0.34 * shade
+        - (0.54 if look == 6 else 0 if look == 1 else 0.16) * top
+        - 0.65 * mouth
+        - 0.097 * step(22, 52, x)
+    )[..., None]
+)
+clothBody = q.copy()
+clothRows = q[:, :, 1].mean(axis=1)
 paint(geo("Contour", q, grid(q), coat, spine), pigment)
 for j, s in enumerate([-1, 1]):
     # Small glassy black eyes set into the cheeks with inset mobile lids.
     ex = s * eyeX
     ey = eyeY
-    center = np.array([ex, ey, front(ex, ey) - (2.40 if buddy == 6 else 3.65)])
+    center = np.array([ex, ey, front(ex, ey) - ((2.4))])
     eye = pivot("Iris", center, head)
     gaze.append(eye)
-    q = oval((0, 0, 0), (10.47, 14.7 if buddy == 6 else 12.48, 7.25), 40, 50)
+    q = oval((0, 0, 0), (10.47, (14.7), 7.25), 40, 50)
     q[:, :, 2] -= s * q[:, :, 0] * 0.36
     geo("Eye", center + q, grid(q), plum, eye)
     ball("Catchlight", center + [-2.8 * s, 4.45, 7.4], (1.97, 2.3, 0.94), spark, eye)
@@ -495,111 +383,41 @@ for j, s in enumerate([-1, 1]):
         geo("Lid", q + center, grid(q, False), facebase, lid)
         if upper:
             pipe("Lash", q[0] + center + [0, 0, 0.22], 0.74, dark, lid, 10, 55)
-    if buddy != 6:
-        paddle = buddy in (1, 5, 8)
-        end = 72 if paddle else 63
-        scale = {3: 1.1, 4: 1.09, 5: 0.83, 8: 0.84}.get(buddy, 1.0)
-        arm = loft(
-            [
-                (-68, s * end, 18, 0.12, 0.12),
-                (-67, s * end, 18, 5 * scale, 6),
-                (-63, s * end, 17, 9 * scale, 11),
-                (-56, s * (end - 1), 16, 12 * scale, 15),
-                (-42, s * 62, 10, 14 * scale, 17),
-                (-27, s * 56, 5, 16 * scale, 17),
-                (-15, s * 50, 0, 13 * scale, 15),
-                (-9, s * 47, -1, 7, 8),
-                (-7, s * 45, -1, 0.12, 0.12),
-            ]
-        )
-        if paddle:
-            arm[:, :, 0] += (s * 4) * step(-43, -67, arm[:, :, 1])
-        geo("Arm", arm, grid(arm), coat, arms[j][0])
-    if not floaty:
-        skin(
-            "Calf",
-            [
-                (s * 22, -62, -4),
-                (s * 23, -78, -3),
-                (s * 26, -91, 0),
-                (s * 27, -103, 3),
-                (s * 27, -108, 4),
-                (s * 27, -112, 5),
-            ],
-            [3, 21, 18, 15.9, 11, 0.5],
-            coat,
-            legs[j][0],
-        )
-        foot = apricot if buddy in (1, 5) else coat
-        squash("Paw", (s * 27, -109, 11), (20, 11, 26 if paddle else 23), foot, legs[j][2])
-        squash("Pad", (s * 27, -118, 12), (10, 2, 11), softWhite, legs[j][2])
 
 
 # Expression controls are small, inset solids on the actual curved face.
-def smile(width, depth, level=25):
+def smile(width, level):
     u = np.linspace(-0.996, 0.996, 65)[None, :]
     t = np.linspace(0, 1, 21)[:, None]
-    lipy = level + 3.3 * u * u
     x = width * u
-    y = lipy - (1 - u * u) ** 0.52 * (depth * t - 1.5)
-    if buddy == 6:
-        y = level + 6.6 * u * u - 4.5 + (1 - u * u) ** 0.43 * (4.9 - 9.6 * t)
+    y = level + 6.6 * u * u - 4.5 + (1 - u * u) ** 0.43 * (4.9 - 9.6 * t)
     p = vec(x, y, front(x, y) + 0.85)
     silk("Smile", p, lip, smile_ctrl)
     pipe("Lip edge", p[0], 0.61, lip, smile_ctrl, 10, 70)
-    if buddy != 6:
-        a = np.linspace(-0.97, 0.97, 45)[None, :]
-        b = np.linspace(0, 1, 17)[:, None]
-        x = width * 0.56 * a
-        y = (
-            level
-            + 3.3 * (0.56 * a) ** 2
-            - (1 - (0.56 * a) ** 2) ** 0.69 * (depth - 1.55)
-            + b * depth * 0.37 * (1 - a * a) ** 0.65
-        )
-        silk("Tongue", vec(x, y, front(x, y) + 1.19), peach, smile_ctrl)
 
 
-if buddy == 6:
-    smile(18.75, 12.6, 24.3)
-    tongue = swatch("ff6735", 0.52)
-    q = loft(
-        [
-            (4.0, 0, 52, 0.07, 0.05),
-            (4.55, 0, 52.7, 4.31, 2.55),
-            (6.34, 0, 53.2, 7.25, 3.9),
-            (9, 0, 53.45, 9.65, 4.52),
-            (14.5, 0, 53.04, 11.12, 5.72),
-            (18, 0, 52, 10.18, 4.6),
-            (20.6, 0, 50, 8.48, 3.16),
-            (21.4, 0, 48, 4.47, 1.86),
-            (22.55, 0, 46.4, 0.15, 0.1),
-        ],
-        52,
-        76,
-    )
-    x, y, z = np.moveaxis(q, -1, 0)
-    q[:, :, 1] += step(12, 21, y) * (1.31 - 2.35 * np.exp(-((x / 3.9) ** 2)))
-    q[:, :, 2] -= 1.46 * np.exp(-((x / 1.36) ** 2)) * step(7, 15, y) * step(50, 55, z)
-    q[:, :, 2] -= 0.013 * x * x
-    geo("Tongue", q, grid(q), tongue, jaw)
-
-elif buddy in (1, 5):
-    squash("Beak lower", (0, 22, front(0, 22) + 3), (10.5, 5.9, 8.6), apricot, jaw)
-    squash("Beak upper", (0, 28, front(0, 28) + 3.7), (13, 5.8, 10.9), swatch("ffab33"), head)
-elif buddy == 3:
-    squash("Muzzle", (0, 31, 54), (20, 15, 6.6), softWhite, head)
-    squash("Nose", (0, 36, 61), (7.7, 5, 3.1), dark, head)
-    for s in [-1, 1]:
-        pipe(
-            "Smile",
-            [(0, 33, 61), (s * 0.4, 29, 61), (s * 6, 26.5, 61), (s * 10, 29, 60)],
-            [0.83, 0.8, 0.7, 0.3],
-            dark,
-            smile_ctrl,
-        )
-elif buddy != 7:
-    smile({4: 14, 2: 11, 8: 18}[buddy], {4: 10, 2: 8, 8: 12}[buddy])
+smile(18.75, 24.3)
+tongue = swatch("ff6735", 0.52)
+q = loft(
+    [
+        (4.0, 0, 52, 0.07, 0.05),
+        (4.55, 0, 52.7, 4.31, 2.55),
+        (6.34, 0, 53.2, 7.25, 3.9),
+        (9, 0, 53.45, 9.65, 4.52),
+        (14.5, 0, 53.04, 11.12, 5.72),
+        (18, 0, 52, 10.18, 4.6),
+        (20.6, 0, 50, 8.48, 3.16),
+        (21.4, 0, 48, 4.47, 1.86),
+        (22.55, 0, 46.4, 0.15, 0.1),
+    ],
+    52,
+    76,
+)
+x, y, z = np.moveaxis(q, -1, 0)
+q[:, :, 1] += step(12, 21, y) * (1.31 - 2.35 * np.exp(-((x / 3.9) ** 2)))
+q[:, :, 2] -= 1.46 * np.exp(-((x / 1.36) ** 2)) * step(7, 15, y) * step(50, 55, z)
+q[:, :, 2] -= 0.013 * x * x
+geo("Tongue", q, grid(q), tongue, jaw)
 
 
 def knit(rows, palette, par, tilt=0):
@@ -692,7 +510,7 @@ def knit(rows, palette, par, tilt=0):
         paint(obj, np.broadcast_to(dyes, (len(pts), pts.shape[1] * sides, 3)))
 
 
-if buddy == 6:
+if look == 6:
     knit(
         [
             (80, 47, 43),
@@ -749,48 +567,6 @@ if buddy == 6:
     )
 
 
-def scarf(c, level, rx, rz, s):
-    m = swatch(c, 0.75, 0.09)
-    for a, b in [(-4, 8), (5, 7.7)]:
-        t = np.linspace(-pi, pi, 124)
-        pipe(
-            "Scarf",
-            vec(rx * np.sin(t), level + a + 3.5 * np.sin(t + 1.6) + 2.2 * np.cos(2 * t), rz * np.cos(t)),
-            b,
-            m,
-            spine,
-            22,
-            104,
-        )
-    for j in range(2):
-        p = vec(s * 41, level + 1, rz * 0.75)
-        tip = p + vec(s * (20 - 15 * j), -29 - 9 * j, -4 + j * 8)
-        skin(
-            "Ribbon",
-            [p, p + [s * (10 - j * 6), -10, 1 + j * 4], tip + [0, 5, 0], tip],
-            [3, 8.5, 7.9, 0.37],
-            m,
-            spine,
-            1,
-            0.49,
-        )
-    squash("Ribbon knot", (s * 41, level, rz * 0.76), (11, 9, 9), m, spine)
-
-
-def tuft(p, s, v, m, j):
-    r = np.array(p)
-    p2 = np.array(v)
-    skin(
-        "Leaf",
-        [r, r + p2 * 0.37 + [0, 7, 0], r + p2 * 0.81 + [0, 3, 0], r + p2],
-        [s * 0.24, s, s * 0.59, 0.36],
-        m,
-        ears[j],
-        1,
-        0.67,
-    )
-
-
 def crown_badge(p, r, m, par):
     a = np.linspace(0, 2 * pi, 80, endpoint=False)[None, :] + pi / 2
     lat = np.linspace(-pi / 2 + 0.001, pi / 2 - 0.001, 24)[:, None]
@@ -804,209 +580,544 @@ def crown_badge(p, r, m, par):
     )
 
 
-if buddy == 1:
-    # A little duck courier. A sprout, striped strap and working satchel clasp.
-    tuft([0, 104, 2], 9, [-24, 19, 0], swatch("81be34"), 0)
-    tuft([0, 104, 2], 10, [29, 26, -5], swatch("69ad45"), 1)
-    for j in [-1, 1]:
-        squash("Nostril", (3.6 * j, 31.8, 64), (1.02, 0.76, 1.42), swatch("a04d18"), head)
-    t = np.linspace(-pi, pi, 120)
-    strap = vec(53 * np.sin(t), -46 + 36 * np.sin(t), 50.5 * np.cos(t))
-    pipe("Strap", strap, 3.9, swatch("b97741"), spine, 16, 125)
-    bag = swatch("dd7840")
-    squash("Satchel", (-34, -67, 39), (25, 19.5, 10), bag, spine, -19)
-    squash("Satchel flap", (-32, -63, 45), (23, 12, 6), swatch("f3984f"), spine, -18)
-    squash("Clasp", (-31, -69, 50), (4.6, 4.6, 1.9), gold, spine)
-    for j in [-1, 0, 1]:
-        squash("Tail", (j * 10, -64, -43), (10, 12, 26 - 3 * abs(j)), coat, tail, j * 13)
-elif buddy == 2:
-    # Strawberry bunny with one flopped ear and a seed-embroidered bonnet.
-    for j, s in enumerate([-1, 1]):
-        par = ears[j]
-        envelope = loft(
-            [
-                (72, s * 29, -3, 0.1, 0.1),
-                (89, s * 32, -4, 15, 11),
-                (123, s * 39, -4, 15, 12),
-                (143, s * 42, -4, 12, 9),
-                (153, s * 42, -4, 6, 5),
-                (155, s * 42, -4, 0.3, 0.2),
-            ],
-            76,
-            64,
+# Little screening room | hand shaped costumes in the ghost's rest space
+def cloth(hexcode, rough=0.65):
+    m = mat("Soft twill", hexcode, rough, 0, 210, 0.16)
+    t = m.node_tree
+    b = t.nodes["Principled BSDF"]
+    b.inputs["Sheen Roughness"].default_value = 0.54
+    b.inputs["Specular IOR Level"].default_value = 0.21
+    return m
+
+
+ink = cloth("201e44")
+midnight = cloth("332c58")
+pearl = swatch("fff3d1", 0.48)
+gild = swatch("ffbc58", 0.36, 0.06, 0.69)
+rose = cloth("a72f49")
+
+
+def facet(p, rad, mat0=gild, par=head, long=1.25):
+    lat = np.linspace(-pi / 2 + 0.001, pi / 2 - 0.001, 25)[:, None]
+    a = np.linspace(0, pi * 2, 40, endpoint=False)[None, :]
+    d = (0.675 + 0.3 * np.cos(a * 4) + 0.06 * np.cos(a * 8)) * rad * np.cos(lat)
+    q = vec(d * np.cos(a), long * d * np.sin(a), 0.21 * rad * np.sin(lat)) + p
+    return geo("Badge", q, grid(q, True, True), mat0, par)
+
+
+def trim(tag, path, diam, mat0, par=head, steps=102):
+    v = np.linspace(-pi, pi, steps)[:, None]
+    pipe(tag, path(v).reshape(-1, 3), diam, mat0, par, 12, steps)
+
+
+def hat(rows, curve=0.0, tilt=0.0):
+    q = loft(rows, 69, 144)
+    x, y, z = q.transpose(2, 0, 1)
+    y += tilt * x - curve * (x / 58) ** 2 * step(130, 79, y)
+    return q
+
+
+def skirt(x, t, length, ruffle, phase):
+    # Sample the pleated coat, clear the contour and follow its bend.
+    y = (
+        -11
+        - (length + 4.1 * np.cos(x * ruffle) + 2.3 * np.sin(x * 5) + 1.5 * np.sin(x) ** 2) * t
+        - 6 * np.cos(x) ** 2
+        + phase
+        + 1.32 * np.sin(3 * x)
+    )
+    radius = 3.85 + 3.5 * t + 1.96 * np.cos(x * 12) * t
+    return tailored(x, y, radius)
+
+
+def tailored(x, y, radius):
+    y, x = np.broadcast_arrays(y, x)
+    if x.ndim == 0:
+        return tailored(x.reshape(1), y.reshape(1), radius).reshape(3)
+    from scipy.ndimage import map_coordinates
+
+    a = (x + pi) * clothBody.shape[1] / (2 * pi)
+    b = np.interp(y, clothRows, np.arange(len(clothRows)))
+    c = np.stack(
+        [
+            map_coordinates(np.pad(clothBody[:, :, i], ((0, 0), (0, 1)), mode="wrap"), [b, a], order=1)
+            for i in (0, 2)
+        ],
+        -1,
+    )
+    return vec(c[..., 0] + radius * np.sin(x), y, c[..., 1] + radius * np.cos(x))
+
+
+def bodycape(col, edge, goldtrim=True, length=41, ruffle=6, offset=0):
+    x = np.linspace(-pi, pi, 168, endpoint=False)[None, :]
+    t = np.linspace(0, 1, 56)[:, None]
+
+    def cape(x, t):
+        return skirt(x, t, length, ruffle, offset)
+
+    q = cape(x, t)
+    obj = geo("Cape", q, grid(q, True, True), col, spine)
+    if goldtrim:
+        trim("Cape braid", lambda v: cape(v, 1), 1.45, edge, spine, 185)
+        trim("Cape fine", lambda v: cape(v, 0.915), 0.56, edge, spine, 186)
+    return obj
+
+
+def cowl(hexcode):
+    m = cloth(hexcode)
+    for y0, r in [(0, 7.6), (6, 6.15)]:
+        trim(
+            "Scarf",
+            lambda a: tailored(
+                a, y0 - 11 - 5 * np.cos(a) + 2.2 * np.sin(a * 3 + 0.2) + 1.5 * np.sin(a * 2 + y0), 5.5
+            ),
+            r,
+            m,
+            spine,
         )
-        u, v, w = envelope.transpose(2, 0, 1)
-        colour = mix(
-            tint(base),
-            tint("f68699"),
-            step(1.0, 0.91, np.hypot((u - s * (32 + 0.18 * (v - 89))) / 8, (v - 122) / 26)) * step(0, 3, w),
-        )
-        if j == 0:
-            f = step(110, 155, v)
-            ang = 2.29 * f
-            radius = 14.6
-            envelope[:, :, 0] -= 9 * f
-            envelope[:, :, 1] = np.minimum(v, 110) + np.where(
-                v > 110, radius * np.sin(ang) + 3 * f + np.sin(ang) * (w + 4), 0.0
-            )
-            envelope[:, :, 2] = -4 + radius * (1.0 - np.cos(ang)) + np.cos(ang) * (w + 4)
-        paint(geo("Ear", envelope, grid(envelope), coat, par), colour)
-    fruit = swatch("ea4056")
-    squash("Cap", (14, 95, 31), (25, 17, 24), fruit, head, 10)
-    for i in range(4):
-        a = 2 * pi * i / 4
-        squash(
-            "Leaf", (15 + 9 * cos(a), 110, 29 + 9 * sin(a)), (10, 4.3, 7.1), swatch("619d45"), head, 15 * cos(a)
-        )
-    for z in [1, 2]:
-        for a in np.arange(6) * pi / 6 + z * 0.23:
-            v = 6 if z == 2 else -3
-            squash("Seed", (14 + 23.5 * cos(a), 96 + v, 31 + 23.4 * sin(a)), (1.4, 2.2, 1.9), softWhite, head)
-    squash("Tail", (0, -66, -41), (21, 20, 20), softWhite, tail)
-    squash("Nose", (0, 35, 59), (4.3, 2.5, 2.36), swatch("a74360"), head)
+
+
+def moon(p, r, ma, par):
+    t = np.linspace(-1, 1, 74)[:, None]
+    k = np.linspace(-pi, pi, 32, endpoint=False)[None, :]
+    a = t * 2.27
+    w = 0.04 + (0.46 * r) * np.cos(t * 0.5 * pi) ** 1.08
+    b = 0.67 * r + w * 0.21 + w * 0.85 * np.cos(k)
+    x = -b * np.cos(a)
+    y = b * np.sin(a)
+    q = p + vec(x * 0.84 + y * 0.54, -x * 0.54 + y * 0.84, w * 0.69 * np.sin(k))
+    geo("Moon", q, grid(q, True, True), ma, par)
+
+
+def wing(s, pts, rs, width, material, bone, cols, veil=False):
+    # A petal, following a curved spine and tapering naturally to its tip.
+    x = np.linspace(0, 1, 84)[:, None]
+    v = np.linspace(-pi, pi, 64, endpoint=False)[None, :]
+
+    def at(x, v):
+        ps = np.linspace(0, 1, len(rs))
+        cr = CubicSpline(ps, np.array(pts), bc_type="natural")
+        c = cr(x)
+        d = unit(cr(x, nu=1))
+        w = unit(np.cross([0, 0, 1], d))
+        n = unit(np.cross(d, w))
+        r = PchipInterpolator(ps, rs)(x)
+        u = np.cos(v)
+        ridge = np.cos(5.7 * u + 1.15 * x) * r * 0.041 if veil else 0.0
+        q = c + w * (r * u)[..., None] + n * (r * width * np.sin(v) + ridge)[..., None]
+        return q * [s, 1, 1]
+
+    q = at(x, v)
+    obj = geo("Sail", q, grid(q, True, s < 0), material, bone)
+    dye = mix(tint(cols[0]), tint(cols[1]), step(0.12, 0.92, x) + np.cos(v) * 0)
+    dye = mix(dye, tint(cols[2]), step(0.85, 0.997, abs(np.cos(v))) * 0.85 + step(0.86, 1, x) * 0.12)
+    if veil:
+        band = abs(0.73 + 0.115 * np.cos(np.cos(v) * 4) - x)
+        dye = mix(dye, tint("ffc786"), step(0.019, 0.005, band))
+        for j in [-2, -1, 0, 1, 2]:
+            d = np.hypot((np.cos(v) - j * 0.36) / 0.064, (x - (0.82 - j * j * 0.03)) / 0.022)
+            dye = mix(dye, tint("ffe2a0"), step(1, 0.45, d))
+    paint(obj, dye)
+    return at
+
+
+if look == 2:
+    # Indigo velvet moon moth
+    q = hat(
+        [
+            (72, 0, 0, 53, 47),
+            (76, 0, 0, 59, 53),
+            (92, 0, 0, 59, 52),
+            (106, -1, 0, 53, 46),
+            (118, -3, 0, 43, 39),
+            (126, -6, 0, 29, 22),
+            (131, -7, 0, 0.05, 0.05),
+        ],
+        20,
+        -0.045,
+    )
+    geo("Cap", q, grid(q), ink, head)
+
+    def brim(a):
+        return vec(55 * np.sin(a), 74.0 - 19 * np.sin(a) ** 2 - 3 * np.sin(a) - 4 * np.cos(4 * a), 49 * np.cos(a))
+
+    trim("Brim", brim, 5.35, midnight, head, 166)
+    trim("Brim edge", lambda a: brim(a) * [1.086, 1, 1.093], 0.97, gild, head, 166)
+    moon(np.array([2, 88, 53]), 12.5, gild, head)
     for s in [-1, 1]:
-        squash("Ribbon", (s * 10, -15, 44), (12.6, 10, 6), fruit, spine, s * 18)
-    squash("Bell", (0, -15, 51), (6, 7, 4), gold, spine)
-elif buddy == 3:
-    # Cinnamon bush pilot. The goggles bend around the crown.
-    scarf("2ca393", -10, 46, 43, -1)
+        for x, y, r in [
+            (16, 87, 2.65),
+            (26, 99, 3.5),
+            (40, 80, 2.2),
+            (13, 110, 1.17),
+            (34, 89, 1.3),
+            (40, 92, 1.21),
+            (23, 82, 1.05),
+        ]:
+            facet([s * x, y, 53 * np.sqrt(max(0.07, 1 - (x / 59) ** 2)) - max(0, (y - 92) * 0.39)], r, pearl)
+        j = int(s > 0)
+        wing(
+            s,
+            [(14, 104, -2), (25, 126, -8), (46, 142, -6), (70, 145, -1), (86, 137, 5)],
+            [1, 7.5, 12, 8.8, 0.25],
+            0.61,
+            midnight,
+            ears[j],
+            ["31264d", "7e62ab", "f6b678"],
+            True,
+        )
+        wing(
+            s,
+            [(26, -17, -18), (69, 8, -37), (95, 53, -47), (119, 79, -43), (123, 92, -35)],
+            [4, 30, 27, 12, 0.16],
+            0.31,
+            midnight,
+            ears[j],
+            ["35254f", "654296", "efa36e"],
+            True,
+        )
+        wing(
+            s,
+            [(38, -15, -23), (72, -32, -27), (97, -57, -19), (111, -59, 1)],
+            [0.3, 23, 18, 0.18],
+            0.45,
+            midnight,
+            ears[j],
+            ["271c47", "565198", "fdc38a"],
+            True,
+        )
+        pipe("Drop chain", [(s * 57, 59, 14), (s * 63, 46, 17), (s * 65, 36, 17)], 0.64, gild, head, 10, 23)
+        facet([65 * s, 30, 17], 6.5, gild, head)
+        for h in [44, 57]:
+            ball("Seed pearl", (s * (65 - (h - 36) * 0.36), h, 17), (1.7, 1.7, 1.7), pearl, head)
+    cowl("493471")
+    bodycape(ink, gild, length=38, ruffle=9, offset=0)
+    for a in np.linspace(-pi, pi, 16, endpoint=False):
+        facet(skirt(a, 0.59, 38, 9, 0) + [1.15 * sin(a), 0, 1.15 * cos(a)], 3.35, pearl, spine).name = "Cape star"
+    facet([0, -23, 64], 14, gild, spine)
+    squash("Opal", [0, -23, 67], [3.1, 4.7, 1.78], swatch("80cdf7"), spine)
+
+if look == 3:
+    # Cinema popcorn, fluffy tips with a caramel gradient and red paper concertina frill
+    red = cloth("c9253c")
+    butter = cloth("ffdf8c")
+    for i in range(13):
+        a = i * 2 * pi / 13.0
+        c = np.array([50 * np.sin(a), 96 + 3 * np.cos(a * 5) - 13 * np.sin(a) ** 2, 44 * np.cos(a)])
+        for r, p in [(18, c), (12, c + [9 * cos(a), 11, -8 * sin(a)]), (12.8, c + [-7 * cos(a), 8, 6 * sin(a)])]:
+            q = oval(p, np.array([r * 1.11, r, r]) * rng.uniform(0.87, 1.17, (3,)), 26, 34)
+            q += unit(q - c) * 0.86 * np.sin(q * 0.41 + 1.75)
+            dye = mix(tint("ffac38"), tint("fff5c6"), step(-r * 0.76, r * 0.54, q[:, :, 1] - p[1]))
+            paint(geo("Kernel", q, grid(q), butter, head), dye)
+    for h, w, n in [(116, 31, 7), (124, 10, 3)]:
+        for a in np.arange(n) * 2 * pi / n:
+            c = np.array([w * sin(a), h + rng.uniform(-2, 5), w * cos(a)])
+            for r, p in [(21, c), (13, c + [9, 12, -7]), (11, c + [-11, 11, 4])]:
+                q = oval(p, [r * 1.03, r * 0.94, r], 26, 32)
+                q += unit(q - c) * 0.86 * np.sin(q * 0.42 + 0.35)
+                paint(
+                    geo("Corn", q, grid(q), butter, head),
+                    mix(tint("ffad3d"), tint("fff7c8"), step(-r * 0.96, r * 0.52, q[:, :, 1] - p[1])),
+                )
+    # Bias-cut band, piped at both edges
+    a = np.linspace(-pi, pi, 144, endpoint=False)[None, :]
+    v = np.linspace(0, 1, 18)[:, None]
+
+    def circ(a, t):
+        return vec(
+            (59 + 5 * t) * np.sin(a), 72 + 14 * t - 17 * np.sin(a) ** 2 - 5 * np.sin(a), (54 + 4 * t) * np.cos(a)
+        )
+
+    q = circ(a, v)
+    paint(
+        geo("Cap", q, grid(q), red, head),
+        mix(tint("e32535"), tint("fff5da"), step(-0.1, 0.1, np.sin(a * 12 + v * 1.2))),
+    )
+    for h in [0, 1]:
+        trim("Lip", lambda a: circ(a, h), 1.83, red)
+    crown_badge(vec(34, 73, 51), 15, gild, head)
+    q = skirt(a, v, 38, 8, -1)
+    q[:, :, 2] += np.sin(a * 20) * 2 * v * np.cos(a)
+    q[:, :, 0] += np.sin(a * 20) * 2 * v * np.sin(a)
+    paint(
+        geo("Cape fan", q, grid(q, True, True), red, spine),
+        mix(tint("e0333a"), tint("fff8da"), step(-0.16, 0.16, np.sin(a * 14 + v * 0.6))),
+    )
+    trim("Cape hem", lambda x: skirt(x, 1, 38, 8, -1), 2.2, gild, spine, 164)
+    cowl("b0182e")
+    for s in [-1, 1]:
+        squash("Velvet bow", (s * 14, -19, 63), (13, 10, 6), red, spine, -s * 12)
+    crown_badge(vec(0, -18, 71), 11, gild, spine)
+
+if look == 4:
+    # Lantern jelly. Opaline radial flutes fade from lavender into seafoam.
+    aqua = cloth("56bccc")
+    q = hat(
+        [
+            (67, 0, 0, 51, 46),
+            (69, 0, 0, 69, 62),
+            (77, 0, 0, 82, 69),
+            (91, 0, 0, 82, 71),
+            (114, 0, 0, 73, 65),
+            (132, 0, 0, 55, 48),
+            (143, 0, 0, 30, 26),
+            (146, 0, 0, 0.09, 0.09),
+        ],
+        4,
+        0.028,
+    )
+    a = np.linspace(-pi, pi, q.shape[1], endpoint=False)[None, :]
+    x, y, z = q.transpose(2, 0, 1)
+    pleat = (np.cos(a * 12) * 3.0 + 0.8 * np.cos(a * 24)) * step(141, 74, y)
+    x += pleat * np.sin(a)
+    z += pleat * np.cos(a)
+    y += np.cos(a * 12) * 4.3 * step(103, 65, y)
+    dye = mix(tint("7861d3"), tint("58d3df"), step(73, 132, y))
+    dye = mix(dye, tint("effef2"), step(125, 149, y) * 0.83 + step(85, 66, y) * 0.66)
+    dye = mix(dye, tint("fff7e9"), step(0.96, 0.999, np.cos(a * 12)) * 0.31 * step(145, 137, y))
+    for i in range(24):
+        h = 87 + 9 * (i % 2) + 4 * sin(i * 7)
+        r = 2.2 if i % 2 else 4
+        dye = mix(
+            dye, tint("fff3be"), step(1.45, 0.45, np.hypot((y - h) / r, np.sin((a - i * pi / 12) * 0.5) * 155 / r))
+        )
+    paint(geo("Bell", q, grid(q), aqua, head), dye)
+    for s in [-1, 1]:
+        for j in range(3):
+            t = np.linspace(0, 1, 72)
+            a = s * (1.10 + j * 0.52)
+            h = 87 + j * 14 + 18 * (s < 0)
+            ribbon = vec(
+                (73 + 11 * t) * np.sin(a) + 6 * np.sin(t * 8 + j),
+                72 - h * t,
+                62 * np.cos(a) + 8 * np.sin(t * 7) + t * 5,
+            )
+            bone = ears[int(s > 0)]
+            pipe("Ribbon", ribbon, 1.56 if j == 0 else 1.04, pearl, bone, 12, 74)
+            squash("Sea glass", ribbon[-1], (4.2, 7.3, 4.2), swatch("69d7ea"), bone)
+            for i in [13, 35, 62]:
+                ball("Pearl", ribbon[i], [2.37] * 3, pearl, bone)
+    cowl("398eb5")
+    q = skirt(np.linspace(-pi, pi, 168, endpoint=False)[None, :], np.linspace(0, 1, 44)[:, None], 35, 10, -2)
+    paint(
+        geo("Cape", q, grid(q, True, True), aqua, spine),
+        mix(tint("68cddd"), tint("4032ae"), step(-58, -20, q[:, :, 1])),
+    )
+    trim("Cape pearls", lambda v: skirt(v, 1, 35, 10, -2), 1.35, pearl, spine, 168)
+    facet([0, -18, 67], 12, gild, spine)
+
+if look == 5:
+    # Black cat hood and a Highland tartan, finished with a bell and brass studs.
+    soot = cloth("292539")
+    q = hat(
+        [
+            (71, 0, 0, 46, 42),
+            (75, 0, 0, 60, 53),
+            (89, 0, 0, 60, 52),
+            (106, 0, -2, 52, 46),
+            (118, 0, -1, 41, 35),
+            (126, 0, 0, 24, 20),
+            (130, 0, 0, 0.01, 0.01),
+        ],
+        19,
+        0.025,
+    )
+    geo("Cap", q, grid(q), soot, head)
+    trim(
+        "Edge",
+        lambda a: vec(56 * np.sin(a), 76 - 19 * np.sin(a) ** 2 + 2 * np.sin(a), 49 * np.cos(a)),
+        5.2,
+        soot,
+        head,
+    )
     for j, s in enumerate([-1, 1]):
-        squash("Ear", (s * 46, 88, 0), (22, 22, 13), coat, ears[j])
-        squash("Inner ear", (s * 47, 89, 7), (13.5, 13.5, 8), swatch("e7a68a"), ears[j])
-        p = vec(s * 23, 87, 42)
-        u = vec(20, 0, -s * 5)
-        v = vec(0, 16, -7)
-        arch("Rim", p, 4.8, swatch("623f35"), head, u, v)
+        q = loft(
+            [
+                (92, 37, 2, 16, 10),
+                (105, 40, 2, 24, 17),
+                (119, 47, 0, 20, 15),
+                (139, 58, -3, 11, 8),
+                (149, 62, -3, 5, 4),
+                (151, 62, -3, 0.08, 0.08),
+            ],
+            58,
+            76,
+        )
+        x, y, z = q.transpose(2, 0, 1)
+        x *= s
+        dye = mix(
+            tint("292539"),
+            tint("f58076"),
+            step(0.55, 0.85, z / (1 + np.max(z, axis=1, keepdims=True))) * step(110, 117, y) * step(147, 141, y),
+        )
+        paint(geo("Ear", q, grid(q, True, s < 0), soot, ears[j]), dye)
+    for h in [121, 130]:
+        arch("Ring", vec(66, h, 0), 1.2, gild, ears[1], vec(6, -1.4, 0), vec(0, 0, 9))
+    for x in [-14, 0, 14]:
+        facet([x, 85 + 6 * (x == 0), 52 - x * x * 0.007], 7 if x == 0 else 3.6, gild)
+    a = np.linspace(-pi, pi, 200, endpoint=False)[None, :]
+    v = np.linspace(0, 1, 60)[:, None]
+    q = skirt(a, v, 32, 5, 0)
+    u = a * 10 + 0.31 * v
+    w = v * 8.6 - 0.9 * np.sin(a * 2)
+    dye = mix(
+        tint("d62c3d"), tint("40172b"), 0.44 * step(0.2, -0.2, np.cos(u)) + 0.52 * step(0.2, -0.2, np.sin(w))
+    )
+    dye = mix(
+        dye,
+        tint("ffe0a5"),
+        0.75 * np.maximum(step(0.12, 0.06, abs(np.cos(u + 0.5))), step(0.13, 0.04, abs(np.sin(w - 0.6)))),
+    )
+    paint(geo("Cape", q, grid(q, True, True), rose, spine), dye)
+    trim("Cape hem", lambda x: skirt(x, 1, 32, 5, 0), 1.34, ink, spine, 168)
+    cowl("b62738")
+    squash("Bell", (0, -26, 66), (11, 11, 10), gild, spine)
+    squash("Hole", (0, -28, 75), (2.7, 2.7, 1.4), plum, spine)
+    pipe("Hole line", [(0, -28, 75), (0, -32, 74), (0, -36, 69)], 0.72, plum, spine)
+    arch("Ring", vec(0, -15, 66), 1.56, gild, spine, vec(4, 0, 0), vec(0, 5, 0))
+if look == 7:
+    # Aviator, leather ear protectors and a racing stripe over the helmet.
+    leather = cloth("81442f")
+    q = hat(
+        [
+            (65, 0, 0, 44, 42),
+            (70, 0, 0, 60, 54),
+            (91, 0, 0, 57, 52),
+            (113, 0, 0, 45, 39),
+            (125, 0, 0, 26, 23),
+            (130, 0, 0, 0.1, 0.1),
+        ],
+        13,
+    )
+    x, y, z = q.transpose(2, 0, 1)
+    dye = mix(tint("f68c33"), tint("fff0ce"), step(11, 9, abs(x)) + 0.99 * step(1.6, 0.6, abs(abs(x) - 15)))
+    paint(geo("Cap", q, grid(q), leather, head), dye)
+    trim("Edge", lambda a: vec(56 * np.sin(a), 68 - 13 * np.sin(a) ** 2, 50 * np.cos(a)), 4, leather, head)
+    for j, s in enumerate([-1, 1]):
+        p = vec(s * 24, 91, 51)
+        u = vec(20, 0, -s * 7)
+        v = vec(0, 17, -6)
+        arch("Rim", p, 5, leather, head, u, v)
         arch("Rim", p + [0, 1, 3.1], 2.4, gold, head, u * 0.98, v * 0.98)
-        squash("Lens", p, (19, 16, 7.1), swatch("295056", 0.23, 0.16, 0.2), head)
-        pipe("Glint", [p + [-10, 5, 6], p + [-5, 9, 5.8], p + [3, 10.5, 5]], [0.36, 1.52, 0.42], softWhite, head)
+        squash("Lens", p, (21, 16, 9), swatch("27566a", 0.2, 0.24, 0.28), head)
+        pipe("Glint", [p + [-10, 5, 7], p + [-5, 9, 6.8], p + [3, 10.5, 6]], [0.36, 1.52, 0.42], softWhite, head)
         pipe(
             "Strap",
-            [(s * 41, 85, 38), (s * 57, 76, 20), (s * 57, 75, -18), (s * 42, 77, -37), (s * 0.15, 72, -51)],
+            [(s * 41, 88, 41), (s * 57, 77, 18), (s * 57, 75, -18), (s * 42, 77, -39), (s * 0.12, 77, -54)],
             5.1,
-            swatch("694333"),
+            leather,
             head,
         )
-    pipe("Bridge", [(-6, 88, 48), (0, 90, 49), (6, 87, 48)], 3.6, gold, head)
-    squash("Tail", (0, -71, -41), (15, 14, 12), coat, tail)
-elif buddy == 4:
-    # A little dinosaur with a fan of rounded plates and a tapered counterweight.
-    fern = swatch("33896a")
-    saffron = swatch("f5a843")
-    for i, (y, z) in enumerate([(97, 3), (91, -27), (62, -49), (33, -55), (2, -49), (-28, -52), (-57, -48)]):
-        p = vec(0, y, z)
-        d = vec(0, 21 - 7 * i if i < 3 else -3, -6 if i == 0 else -19)
-        skin(
-            "Shell plate",
-            [p - d * 0.5, p, p + d * 0.68, p + d],
-            [6, 15, 11, 0.36],
-            saffron if i % 2 == 0 else fern,
-            head if i < 4 else spine,
-            0.72,
-        )
-    for j, s in enumerate([-1, 1]):
-        squash("Horn", (s * 35, 96, 13), (10, 18, 10), softWhite, ears[j], -23 * s)
-        for m in range(3):
-            x = s * (42 + m * 4)
-            y = 26 + m * 7
-            squash("Spot", (x, y, front(x, y)), (2.83, 3.3, 2.96), fern, head)
-    squash("Muzzle", (0, 40, 51), (21, 9, 8), coat, head)
-    for s in [-1, 1]:
-        squash("Nostril", (s * 7.3, 41, 58.3), (1.8, 2.1, 1.1), fern, head)
-    skin(
-        "Tail",
-        [(0, -56, -24), (6, -68, -49), (35, -76, -77), (70, -68, -66), (82, -52, -47), (81, -46, -38)],
-        [18, 26, 18, 11, 6, 0.34],
-        coat,
-        tail,
-    )
-    for j, (x, y, z) in enumerate([(20, -57, -76), (41, -60, -75), (62, -59, -70)]):
-        squash("Shell plate", (x, y, z), (8.5, 10, 7.7), saffron, tail, -20)
-elif buddy == 5:
-    # Little DJ with a padded headset, hinged ear cups and enamel music notes.
-    coral = swatch("f56346")
-    cream = swatch("ffe7b7")
-    t = np.linspace(-0.05, pi + 0.05, 84)
-    pipe("Headband", vec(60 * np.cos(t), 53 + 68 * np.sin(t), 0), 6.8, coral, head, 22, 86)
-    pipe("Cushion", vec(60 * np.cos(t), 49 + 65 * np.sin(t), 0), 5.3, cream, head, 22, 86)
-    for j, s in enumerate([-1, 1]):
-        squash("Pad", (s * 55, 46, 0), (12, 27, 29), cream, ears[j])
-        squash("Shell", (s * 66, 46, 0), (13, 24, 25), coral, ears[j])
-        squash("Badge", (s * 76, 46, 0), (5, 17, 17), gold, ears[j])
-        squash("Note", (s * 81, 41, 4), (1.7, 4.1, 5.1), softWhite, ears[j])
-        pipe("Stem", [(s * 81, 41, 0), (s * 81, 53, 0), (s * 81, 55, -6)], 1.47, softWhite, ears[j])
-    scarf("f56842", -16, 61, 52, 1)
-    skin("Tail", [(0, -68, -33), (0, -83, -50), (0, -94, -66)], [18, 16, 0.25], coat, tail, 1.65, 0.76)
-elif buddy == 7:
-    # Lavender elephant, cloud-shaped ears and an upward curled trunk.
-    for j, s in enumerate([-1, 1]):
-        squash("Ear", (s * 60, 44, -10), (35, 44, 15), coat, ears[j], -s * 20)
-        squash("Ear lobe", (s * 59, 25, -10), (28, 30, 14), coat, ears[j])
-        squash("Inner ear", (s * 67, 46, -4), (22, 31, 13), swatch("f5b8d3"), ears[j], -s * 19)
-        skin(
-            "Tusk",
-            [(s * 13, 27, 48), (s * 17, 19, 55), (s * 19, 13, 60), (s * 19, 14, 65)],
-            [5.8, 5.6, 3.6, 0.28],
-            softWhite,
-            head,
-        )
-    pipe(
-        "Trunk",
-        [(0, 48, 41), (0, 36, 54), (-2, 20, 63), (-6, 6, 70), (-15, 5, 77), (-22, 12, 80), (-23, 19, 81)],
-        [8, 14, 11.3, 9.1, 7.7, 7, 8.3],
-        coat,
-        jaw,
-        32,
-        70,
-    )
-    squash("Trunk tip", (-23, 19, 81), (6.2, 2.29, 6), swatch("78629c"), jaw)
-    cap = swatch("387890")
-    squash("Cap", (6, 99, 9), (38, 16, 34), cap, head, -11)
-    squash("Cap", (10, 113, 11), (8, 6, 8), gold, head)
-    crown_badge(vec(-2, 98, 43), 12, gold, head)
-    scarf("49668c", -10, 47, 42, 1)
-    pipe("Tail", [(0, -57, -36), (6, -63, -55), (15, -78, -57), (21, -84, -54)], 2.9, coat, tail)
-    squash("Tassel", (21, -85, -54), (5, 7, 6), swatch("9c77ad"), tail)
-elif buddy == 8:
-    # Sky whale. Water plume, dorsals, forked fluke and side freckles.
-    blue = swatch("379ccf")
-    for j, s in enumerate([-1, 1]):
-        p = vec(s * 4, 100, 0)
-        skin(
-            "Fountain",
-            [p, p + [s * 3, 15, 0], p + [s * 12, 26, 0], p + [s * 24, 28, -2], p + [s * 32, 21, 0]],
-            [6, 4, 6, 9, 0.32],
-            blue,
-            ears[j],
-        )
-        squash("Droplet", (s * 42, 114 - s * 4, 0), (4.8, 6.4, 4.8), blue, ears[j], s * 29)
-        for dx, dy in [(0, 0), (7, 9), (10, -2)]:
-            x = s * (46 + dx)
-            y = 31 + dy
-            squash("Freckle", (x, y, front(x, y) - 0.8), (3.5, 3.5, 3.5), softWhite, head)
-    skin(
-        "Tail",
-        [(0, -35, -35), (26, -51, -65), (60, -40, -81), (74, -20, -72), (76, -4, -65)],
-        [24, 26, 19, 12, 9],
-        coat,
-        tail,
-    )
-    for s in [-1, 1]:
-        skin(
-            "Fluke",
-            [(76, -8, -65), (79 + s * 10, 2, -66), (82 + s * 19, 13, -62), (80 + s * 29, 17, -55)],
-            [6, 11, 11, 0.32],
-            blue,
-            tail,
+        squash("Cup", (s * 57, 56, 0), (14, 24, 22), leather, head)
+        squash("Shell", (s * 65, 56, 0), (10, 17, 16), gold, head)
+        for i in range(3):
+            wing(
+                s,
+                [
+                    (67, 60 - i * 7, 1),
+                    (84 - 4 * i, 63 - i * 10, -4),
+                    (101 - 6 * i, 82 - 15 * i, -14),
+                    (104 - 6 * i, 89 - i * 16, -18),
+                ],
+                [2, 7.5, 4, 0.1],
+                0.7,
+                pearl,
+                ears[j],
+                ["ffa82d", "fff7c8", "ffdf94"],
+            )
+    pipe("Bridge", [(-7, 91, 58), (0, 92, 59), (7, 91, 58)], 3.6, gold, head)
+    cowl("188e90")
+    for i in range(2):
+        wing(
             1,
-            0.71,
+            [
+                (0, -12, -49),
+                (45, -27 - i * 12, -57),
+                (93 - i * 24, -17 - i * 25, -53),
+                (115 - i * 22, -30 - i * 29, -37),
+            ],
+            [7, 12, 10, 0.2],
+            0.23,
+            ink,
+            tail,
+            ["124855", "169b99", "80ddb4"],
+            True,
         )
-    for i in range(3):
-        x = (i - 1) * 14
-        y = np.linspace(-39, -19, 28)
-        pipe("Shell pleat", vec(x, y, front(x, y) + 0.27), 0.83, swatch("cfdedd"), spine)
-    crown_badge(vec(38, 67, 46), 12, swatch("ffbd41"), head)
+    crown_badge(vec(-28, -16, 62.5), 11, gild, spine)
+if look == 8:
+    # Magician, an asymmetric crumpled felt hat, an embroidered cape and a long tassel.
+    felt = cloth("462d5e")
+    q = loft(
+        [
+            (72, 0, 0, 50, 47),
+            (74, 0, 0, 106, 90),
+            (80, 0, 0, 106, 89),
+            (84, 0, 0, 61, 55),
+            (97, -3, 0, 56, 51),
+            (106, -7, -1, 54, 46),
+            (120, -11, -1, 45, 38),
+            (127, -7, 0, 36, 32),
+            (139, 2, 1, 33, 26),
+            (154, 17, 3, 25, 17),
+            (161, 29, 6, 14, 10),
+            (164, 34, 6, 0.16, 0.16),
+        ],
+        118,
+        204,
+    )
 
+    def rumple(q):
+        x, y, z = q.transpose(2, 0, 1)
+        d = np.hypot(x, z)
+        y += (-0.089 * x + (0.08 * x - 0.036 * z + np.sin(x * 0.057 + z * 0.026) * 12) * step(50, 105, d)) * step(
+            161, 82, y
+        )
+        return q
+
+    q = rumple(q)
+    x, y, z = q.transpose(2, 0, 1)
+    dye = mix(tint("382148"), tint("864a94"), step(75, 162, y))
+    dye = mix(dye, tint("ebae5b"), step(97, 102, np.hypot(x, z * 1.18)))
+    paint(geo("Cap", q, grid(q), felt, head), dye)
+    wing(
+        1,
+        [(13, 142, 2), (44, 145, 4), (65, 132, 8), (72, 115, 11)],
+        [18, 14, 9, 0.32],
+        0.85,
+        felt,
+        head,
+        ["713f89", "804796", "efa055"],
+    )
+    pipe("Tassel", [(72, 118, 12), (74, 108, 16), (75, 99, 19)], 0.92, gild, head)
+    crown_badge(vec(75, 95, 19), 7, gild, head)
+    for h, r in [(88, 2), (103, 2), (98, 5), (93, 5)]:
+        trim(
+            "Ribbon",
+            lambda a: vec(
+                (60 - (h - 88) * 0.32) * np.sin(a) - (h - 84) * 0.28,
+                h - 5 * np.sin(a),
+                (55 - (h - 88) * 0.23) * np.cos(a),
+            ),
+            r,
+            gild if r == 2 else rose,
+        )
+    for x, y, r in [
+        (0, 120, 5),
+        (-29, 112, 3),
+        (15, 135, 3),
+        (-11, 143, 2.5),
+        (-4, 109, 2.6),
+        (-16, 125, 1.5),
+        (21, 116, 2.5),
+    ]:
+        facet([x, y, np.max(q[:, :, 2] - np.hypot(q[:, :, 0] - x, q[:, :, 1] - y)) + 1.3], r, pearl)
+    moon(np.array([-20, 96, 60]), 13, gild, head)
+    bodycape(felt, gild, length=46, ruffle=7)
+    cowl("752749")
+    for a in np.linspace(-pi, pi, 16, endpoint=False):
+        crown_badge(skirt(a, 0.62, 46, 7, 0) + [1.5 * sin(a), 0, 1.5 * cos(a)], 4, gild, spine)
+    facet([0, -23, 65], 13, gild, spine)
+    squash("Garnet", [0, -23, 68], [4.5, 5.1, 3], swatch("f34e60"), spine)
 scene = C.scene
 scene.render.fps = 24
 scene.frame_start = 1
@@ -1072,9 +1183,8 @@ def performance(f):
     curious = sin(2 * pi * t / 6)
     height = 1.6 * reach + 1.35 * bounce - 5 * bow
     lateral = -3.4 * reach + 1.8 * notice + 1.6 * pride
-    if floaty:
-        height += 5.4 * sin(t * pi * 4 / 6) + 2.9 * (1 - cos(t * pi * 4 / 6))
-        lateral += 2.1 * sin(t * pi / 3)
+    height += 5.4 * sin(t * pi * 4 / 6) + 2.9 * (1 - cos(t * pi * 4 / 6))
+    lateral += 2.1 * sin(t * pi / 3)
     pose(hips, (0, 0, 1.4 * curious - 3 * reach), (lateral, height, 0))
     pose(
         spine,
@@ -1142,35 +1252,22 @@ def performance(f):
             pose(sh, (-6 + 1.16 * breath - 4 * reach, 6 - 3 * bow, 2 * tilt))
             pose(el, (-7 - 3 * breath - 9 * pride, 3 - 5 * pride, 3))
             pose(wr, (-4 + 3 * bow, -5 + 3 * breath - 6 * pride, 5))
-        hip, leg, ankle = legs[j]
-        # Countertranslations at the ankles maintain the same foot contacts.
-        if buddy == 6:
-            ripple = sin(2 * pi * t / 3 - 0.65 * s) + 0.24 * sin(4 * pi * t / 3) + s * reach
-            crest = reach if j else 0.0
-            flutter = follow if j else 0.0
-            pose(
-                sh,
-                (-5 * crest, -s * (14 * crest + 4 * flutter), 1.7 * ripple),
-                (
-                    s * (2 * ripple + 10 * crest - 4 * flutter),
-                    4 * ripple + 13.6 * crest + 5.8 * wave * j,
-                    5 * crest + 1.8 * ripple,
-                ),
-            )
-            continue
-        pose(hip, (-6.8 * bow, 0, 0), (-lateral * 0.27, -height * 0.19, 0))
-        pose(leg, (6.8 * bow, 0, 0), (-0.43 * lateral, -height * 0.22, 1.8 * bow))
-
-        ankle.scale = (1, 1, 1)
-        foot = Matrix.Translation(ankle["centre"])
-        lock = (hips.matrix_basis @ hip.matrix_basis @ leg.matrix_basis).inverted() @ foot
-        ankle.location = lock.translation
-        ankle.rotation_euler = lock.to_euler()
+        ripple = sin(2 * pi * t / 3 - 0.65 * s) + 0.24 * sin(4 * pi * t / 3) + s * reach
+        crest = reach if j else 0.0
+        flutter = follow if j else 0.0
+        pose(
+            sh,
+            (-5 * crest, -s * (14 * crest + 4 * flutter), 1.7 * ripple),
+            (
+                s * (2 * ripple + 10 * crest - 4 * flutter),
+                4 * ripple + 13.6 * crest + 5.8 * wave * j,
+                5 * crest + 1.8 * ripple,
+            ),
+        )
 
 
 # Animation is solved on the Blender hierarchy in local joint space. Carry
 # the complete parent chain into each sampled 3x4 rest-to-posed matrix.
-
 carriers = [
     hips,
     spine,
@@ -1199,91 +1296,51 @@ def shut_eye(j, k):
     nod(brows[j], (0, 0, 0), (0, -1.55 * k, 0))
 
 
-def plant(j, offset=(0, 0, 0)):
-    hip, shin, ankle = legs[j]
-    pos = np.array(ankle["centre"]) + blend(offset)
-    lock = (hips.matrix_basis @ hip.matrix_basis @ shin.matrix_basis).inverted() @ Matrix.Translation(pos)
-    ankle.location = lock.translation
-    ankle.rotation_euler = lock.to_euler()
-
-
 def flourish(t):
     intent = beat(0.12, 0.43, 0.67, 0.94, t)
     sway = sin(4 * pi * t) * intent
     lift = bump(0.17, 0.46, 0.79, t)
-    if buddy == 1:
-        # Announce a delivery with two quick little wing flaps.
-        nod(jaw, (21 * intent, 0, 0), (0, -3 * intent, 0))
-        nod(head, (-9 * intent, 4 * sway, 0))
-        for j, s in enumerate([-1, 1]):
-            nod(arms[j][0], (-12 * lift, -s * (39 * intent + 18 * sway), 0))
-            nod(ears[j], (12 * sway, 0, 6 * intent))
-    elif buddy == 2:
-        # Listen with one ear, tuck both paws toward the chin.
-        nod(head, (8 * intent, 11 * intent, 5 * intent))
-        nod(ears[0], (-32 * intent, 13 * sway, 0))
-        nod(ears[1], (13 * sway, -16 * lift, 0))
-        for j, s in enumerate([-1, 1]):
-            nod(arms[j][0], (-68 * intent, s * 17 * intent, 0))
-            nod(arms[j][1], (-27 * intent, 0, -s * 22 * intent))
-    elif buddy == 3:
-        # Pilot salute.
-        nod(spine, (-5 * intent, 0, 8 * intent))
-        nod(arms[1][0], (-26 * intent, -101 * intent, 0))
-        nod(arms[1][1], (-7 * intent, -43 * intent, 0))
-        nod(arms[1][2], (0, -12 * intent, 0))
-    elif buddy == 4:
-        # Look behind, with a delayed tail swish.
-        nod(spine, (6 * lift, 0, -19 * intent))
-        nod(head, (-5 * lift, 0, -26 * intent))
-        nod(tail, (7 * intent, 8 * intent, 19 * intent + 18 * sway))
-        nod(arms[0][0], (-19 * intent, 31 * lift, 0))
-    elif buddy == 5:
-        # Alternate the shoulders on the beat.
-        nod(hips, (0, 0, 6 * sway), (6 * sway, 4 * abs(sway), 0))
-        nod(head, (8 * abs(sway), 12 * sway, -8 * sway))
-        for j, s in enumerate([-1, 1]):
-            nod(arms[j][0], (-9 * intent, -s * 28 * intent + 23 * sway, 0))
-    elif buddy == 6:
-        # Peek up from a dip. The hem swings in the opposite direction.
-        nod(hips, (0, 0, 0), (6 * sway, 15 * lift - 6 * bump(0.03, 0.15, 0.29, t), 0))
-        nod(head, (-5 * intent, 9 * sway, 0))
-        nod(jaw, (-7 * lift, 0, 0), (0, 2 * lift, 0))
-        for j, s in enumerate([-1, 1]):
-            nod(
-                arms[j][0],
-                (-8 * intent, -s * (15 * intent + 5 * sway), 0),
-                (s * 8 * lift, 7 * lift + s * 6 * sway, 4 * lift),
-            )
-            nod(legs[j][0], (0, 0, 0), (-6 * sway, -s * 7 * sway - 7 * lift, 0))
-    elif buddy == 7:
-        # Trumpet: tip of trunk follows the chin.
-        nod(head, (-13 * intent, -6 * sway, 0))
-        nod(jaw, (-27 * intent, 12 * sway, 0))
-        for j, s in enumerate([-1, 1]):
-            nod(ears[j], (0, 0, s * (19 * intent + 12 * sway)))
-    else:
-        # Bank, pitch up, then dive back to rest.
-        nod(hips, (-8 * sway, 12 * intent, 0), (-7 * sway, 13 * lift, 0))
-        nod(tail, (-16 * sway, 13 * intent, 0))
-        for j, s in enumerate([-1, 1]):
-            nod(arms[j][0], (-8 * intent, -s * 29 * intent + 27 * sway, 0))
-            nod(ears[j], (17 * sway, s * 15 * sway, 0))
+    # Peek up from a dip. The hem swings in the opposite direction.
+    nod(hips, (0, 0, 0), (6 * sway, 15 * lift - 6 * bump(0.03, 0.15, 0.29, t), 0))
+    nod(head, (-5 * intent, 9 * sway, 0))
+    nod(jaw, (-7 * lift, 0, 0), (0, 2 * lift, 0))
+    for j, s in enumerate([-1, 1]):
+        nod(
+            arms[j][0],
+            (-8 * intent, -s * (15 * intent + 5 * sway), 0),
+            (s * 8 * lift, 7 * lift + s * 6 * sway, 4 * lift),
+        )
+        nod(legs[j][0], (0, 0, 0), (-6 * sway, -s * 7 * sway - 7 * lift, 0))
+    if look == 2:
+        for j, side in enumerate([-1, 1]):
+            nod(ears[j], (0, side * (19 * sway + 4 * lift), 0))
+    elif look == 4:
+        for j in [0, 1]:
+            nod(ears[j], (11 * sway, 0, 0))
+    elif look == 5:
+        for j, side in enumerate([-1, 1]):
+            nod(ears[j], (5 * sway, 0, side * 12 * bump(0.27, 0.4, 0.53, t - j * 0.12)))
+    elif look == 7:
+        nod(tail, (0, -12 * sway, 11 * sway))
+        nod(spine, (0, 0, 10 * sway))
+    elif look == 8:
+        nod(head, (-7 * lift, 0, 11 * sway))
+    elif look == 3:
+        nod(hips, (0, 0, 7 * sway), (0, 6 * lift, 0))
 
 
 def clip(t, k):
     performance(1.0)
-    floaty = buddy in (6, 8)
+
     if k == 0:
         b = sin(pi * t) ** 2
         delta = sin(2 * pi * t) * b
         nod(spine, (1.8 * b, 1.4 * delta, 1.7 * delta), (0, 1.25 * b, 0))
         nod(head, (2.2 * b, 0.73 * b, 3.9 * delta), (0, 0.73 * b, 0))
         nod(tail, (3 * delta, 6 * delta, 7 * b))
-        if floaty:
-            nod(hips, (0, 0, 0), (0, 8 * b, 0))
-            for j in range(2):
-                nod(legs[j][0], (0, 0, 0), (0, (j * 2 - 1) * 6 * delta - 3 * b, 0))
+        nod(hips, (0, 0, 0), (0, 8 * b, 0))
+        for j in range(2):
+            nod(legs[j][0], (0, 0, 0), (0, (j * 2 - 1) * 6 * delta - 3 * b, 0))
         for j in range(2):
             nod(gaze[j], (1.8 * b, 0, 6 * delta))
             nod(ears[j], (4.1 * delta, (-1) ** j * b * 3, 0))
@@ -1305,9 +1362,6 @@ def clip(t, k):
             o.location = l + (np.array(o.location) - l) * a
             o.rotation_euler = r + (np.array(o.rotation_euler) - r) * a
             o.scale = z + (np.array(o.scale) - z) * a
-        if not floaty:
-            for j in range(2):
-                plant(j)
     elif k in (2, 6):
         u = np.clip((t - 0.20) / 0.53, 0, 1)
         lift = 4 * u * (1 - u)
@@ -1319,13 +1373,11 @@ def clip(t, k):
         mouth_pose(lift)
         nod(jaw, (12 * lift, 0, 0))
         for j, s in enumerate([-1, 1]):
-            nod(arms[j][0], (8 * crouch, -s * ((12 if buddy == 6 else 39) * lift), 0))
+            nod(arms[j][0], (8 * crouch, -s * (((12)) * lift), 0))
             nod(arms[j][1], (-7 * crouch, -s * 18 * lift, 0))
             nod(legs[j][0], (-12 * crouch + 13 * lift, 0, 0))
             nod(legs[j][1], (23 * crouch + 18 * lift, 0, 0))
             nod(ears[j], (-18 * lift, -s * 10 * crouch, 0))
-            if not floaty:
-                plant(j, (0, 26 * lift, -9 * lift))
             shut_eye(j, max(bump(0.05, 0.12, 0.23, t), bump(0.715, 0.76, 0.87, t)))
     elif k == 4:
         val = t * 2 - 1
@@ -1341,7 +1393,7 @@ def clip(t, k):
         curl = 1 - smooth(0.13, 0.61, t)
         stretch = bump(0.29, 0.61, 0.94, t)
         lift = bump(0.44, 0.685, 1, t)
-        nod(hips, (0, 0, 0), (0, -19 * curl + (17 if floaty else 3) * lift, 0))
+        nod(hips, (0, 0, 0), (0, -19 * curl + ((17)) * lift, 0))
         nod(spine, (18 * curl - 8 * stretch, 0, 0))
         nod(head, (19 * curl - 9 * lift, -12 * curl, 8 * stretch))
         nod(tail, (15 * curl, 18 * lift, 20 * curl))
@@ -1352,47 +1404,37 @@ def clip(t, k):
             sh, el, wr = arms[j]
             dt = t - j * 0.033
             reach = bump(0.32, 0.602, 0.946, dt)
-            if buddy == 6:
-                nod(
-                    sh,
-                    (-15 * curl - 7 * reach, s * 11 * curl - s * 12 * reach, 0),
-                    (s * (8 * reach - 12 * curl), 19 * reach, 9 * curl),
-                )
-            else:
-                nod(sh, (-68 * curl - 19 * reach, s * 23 * curl - s * 102 * reach, 0))
+            nod(
+                sh,
+                (-15 * curl - 7 * reach, s * 11 * curl - s * 12 * reach, 0),
+                (s * (8 * reach - 12 * curl), 19 * reach, 9 * curl),
+            )
             nod(el, (-16 * curl, -s * 24 * reach, 0))
             nod(wr, (10 * yawn, -s * 13 * reach, 0))
             nod(ears[j], (-18 * curl, s * 18 * curl, 0))
             nod(brows[j], (0, 0, 0), (0, 3 * yawn, 0))
             shut_eye(j, max(1 - smooth(0.18, 0.45, dt), bump(0.41, 0.52, 0.68, dt), bump(0.73, 0.77, 0.85, dt)))
-            nod(legs[j][0], ((-8 if floaty else -36) * curl, 0, 0))
+            nod(legs[j][0], (((-8)) * curl, 0, 0))
             nod(legs[j][1], (65 * curl, 0, 0))
-            if not floaty:
-                plant(j)
     elif k == 8:
-        stride = t * pi * (4 if floaty else 6)
+        stride = t * pi * ((4))
         wt = beat(0, 0.15, 0.78, 1, t)
         wave = sin(stride) * wt
-        lift = wt * (7 * sin(stride) if floaty else 4 * abs(sin(stride)))
+        lift = wt * ((7 * sin(stride)))
         yaw = beat(0.08, 0.42, 0.72, 1, t)
         chest = beat(0.04, 0.33, 0.68, 1, t)
-        look = beat(0, 0.22, 0.59, 1, t)
+        turn = beat(0, 0.22, 0.59, 1, t)
         nod(hips, (0, 0, 49 * yaw - 4 * wave), (3.8 * wave, lift, 0))
         nod(spine, (0, 1.7 * wave, 6 * wave + 42 * chest - 49 * yaw))
-        nod(head, (2 * wave, 0, 32 * look - 42 * chest))
+        nod(head, (2 * wave, 0, 32 * turn - 42 * chest))
         nod(tail, (0, 0, -13 * wave))
         for j, s in enumerate([-1, 1]):
             nod(gaze[j], (0, 0, 9 * beat(0, 0.09, 0.27, 0.58, t)))
-            nod(arms[j][0], (s * 19 * wave, -s * 32 * wave if floaty else 0, 0))
+            nod(arms[j][0], (s * 19 * wave, (-s * 32 * wave), 0))
             nod(arms[j][1], (-11 * max(0, -s * wave), 0, 0))
             up = max(0, -s * wave)
-            nod(legs[j][0], (s * (7 if floaty else 21) * wave, 0, 0))
+            nod(legs[j][0], (s * ((7)) * wave, 0, 0))
             nod(legs[j][1], (19 * up, 0, 0))
-            if not floaty:
-                foot = np.array(legs[j][2]["centre"])
-                target = hips.matrix_basis @ Vector(foot + blend([0, 10 * up - lift, 11 * s * cos(stride) * wt]))
-                plant(j, world(np.array(target) - foot))
-                nod(legs[j][2], (6 * up, 0, 49 * yaw))
             shut_eye(j, bump(0.056, 0.114, 0.211, t - 0.012 * j))
 
 
@@ -1437,20 +1479,15 @@ def weights(name, idx, p):
     ids = np.full(len(p), idx)
     other = np.zeros_like(ids)
     w = np.zeros(len(p))
-    if name.startswith("Contour"):
+    if name.startswith(("Contour", "Cape", "Scarf")):
         other[:] = 2
-        w = step(-44, 6, y)
-        pelvis = y < -44
-        w[pelvis] = step(-44, -80, y[pelvis])
-        other[pelvis] = 0
-        if buddy == 6:
-            # One continuous drape. A raised side draws the adjacent folds with it.
-            # No detached palms, shoulder seams, or rigid sleeves.
-            w = step(-16, 16, y)
-            skirt = y < -16
-            ids[skirt] = 1
-            other[skirt] = np.where(x[skirt] < 0, 3, 4)
-            w[skirt] = (step(-16, -67, y) * step(19, 78, np.abs(x)))[skirt]
+        # One continuous drape. A raised side draws the adjacent folds with it.
+        # No detached palms, shoulder seams, or rigid sleeves.
+        w = step(-16, 16, y)
+        skirt = y < -16
+        ids[skirt] = 1
+        other[skirt] = np.where(x[skirt] < 0, 3, 4)
+        w[skirt] = (step(-16, -67, y) * step(19, 78, np.abs(x)))[skirt]
     elif name.startswith("Arm"):
         other[:] = idx + 2
         w = step(-24, -53, y)
@@ -1484,7 +1521,7 @@ def armature():
         c = rig.pose.bones[str(i)].constraints.new("COPY_TRANSFORMS")
         c.target = b
     for o in meshes:
-        if not o.name.startswith(("Contour", "Calf", "Arm")):
+        if not o.name.startswith(("Contour", "Calf", "Arm", "Cape", "Scarf")):
             continue
         idx = bones.index(o.parent)
         o.parent = None
@@ -1540,6 +1577,7 @@ if os.environ.get("EXPORT"):
         quads = np.empty(len(d.polygons) * 4, "i")
         d.polygons.foreach_get("vertices", quads)
         m = int(max(quads[:4])) - 1
+        assert m > 1, o.name
         rows = len(p) // m
         wrap = len(quads) // 4 == (rows - 1) * m
         assert len(p) == m * rows, o.name
@@ -1659,15 +1697,14 @@ if os.environ.get("EXPORT"):
     loc = 0
     for _kind, pts, _, color0, _, _ in parts:
         gain = ao[loc : loc + len(pts)]
-        if buddy == 6:
-            # Keep the moving eyelid clear of contact shadow at blink time.
-            if _kind == 4:
-                gain = 0.74 + 0.26 * gain
-            if _kind == 0:
-                eyeZone = (
-                    (np.abs(np.abs(pts[:, 0]) - 25) < 15) & (pts[:, 1] > 33) & (pts[:, 1] < 60) & (pts[:, 2] > 20)
-                )
-                gain[eyeZone] = 0.87 + 0.13 * gain[eyeZone]
+        # Keep the moving eyelid clear of contact shadow at blink time.
+        if _kind == 4:
+            gain = 0.74 + 0.26 * gain
+        if _kind == 0:
+            eyeZone = (
+                (np.abs(np.abs(pts[:, 0]) - 25) < 15) & (pts[:, 1] > 33) & (pts[:, 1] < 60) & (pts[:, 2] > 20)
+            )
+            gain[eyeZone] = 0.87 + 0.13 * gain[eyeZone]
         color0[:] *= gain[:, None]
         loc += len(pts)
     for k in (0, 2, 4):
@@ -1684,7 +1721,7 @@ if os.environ.get("EXPORT"):
             size += len(part[1])
         if group:
             pack(k, *merge(group))
-    (out / f"buddy-{buddy}.mesh.b64").write_bytes(base64.encodebytes(zlib.compress(buf, 6)))
+    (out / f"suit-{look}.mesh.b64").write_bytes(base64.encodebytes(zlib.compress(buf, 6)))
 
 else:
     armature()
@@ -1748,7 +1785,7 @@ else:
     light((-243, 115, -147), 46, 2.0, (1, 0.81, 0.72))
     light((-29, 4, 355), 12, 1.5, (0.95, 0.89, 1))
     # Long silkbox reflections across the irregular pleats.
-    light((-105, 35, 376), 62 if buddy == 6 else 56, 0.91 if buddy == 6 else 0.82, (0.86, 0.96, 1.0))
+    light((-105, 35, 376), (62), (0.91), (0.86, 0.96, 1.0))
     C.object.data.shape = "RECTANGLE"
     C.object.data.size_y = 4.25
     O.object.camera_add()
@@ -1781,12 +1818,12 @@ else:
         scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.34
         cam.data.type = "ORTHO" if close == 2 else "PERSP"
         if close == 2:
-            cam.data.ortho_scale = [0, 1.96, 2.31, 1.99, 1.95, 1.99, 2.112, 2.22, 2.13][buddy]
+            cam.data.ortho_scale = 2.112
             wall.visible_camera = True
             wall.scale = (2.45, 2.45, 1)
             wall.location = Vector(blend([0, 0, -330]))
             scene.world.node_tree.nodes["Background"].inputs[1].default_value = 0.34
-            cam.location = blend([0, [0, 57, 68, 54, 55, 54, 68.5, 48, 62][buddy], 730])
+            cam.location = blend([0, 68.5, 730])
             cam.rotation_euler = (pi / 2, 0, 0)
             return
         a = math.radians(angle)
@@ -1807,9 +1844,9 @@ else:
 
     camera(0, 0, False)
     if os.environ.get("SAVE"):
-        O.wm.save_as_mainfile(filepath=str(out / f"Buddy-{buddy}.blend"), compress=True)
+        O.wm.save_as_mainfile(filepath=str(out / f"Look-{look}.blend"), compress=True)
     for shot in sys.argv[1:]:
         a, t, c, *f = map(int, shot.split("_"))
         scene.frame_set(f[0] if f else 1)
         camera(a, t, c)
-        snap(f"cast-{buddy}-{shot}")
+        snap(f"look-{look}-{shot}")
