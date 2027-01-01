@@ -113,6 +113,16 @@ public struct MascotProgress: Codable, Equatable, Sendable {
         return copy
     }
 
+    #if MARCO_BUDDY_FITTING_TEST
+    // Project a validated snapshot only. The tier is transient and is never encoded.
+    func fittingPreview(wearing items: [String]?) -> Self {
+        var copy = self
+        copy.inheritedTier = Self.milestones.count
+        if let items { _ = copy.equip(items) }
+        return copy
+    }
+    #endif
+
     public func hoursRequired(for id: String) -> Int? {
         BuddyItem.item(id)?.hours
     }

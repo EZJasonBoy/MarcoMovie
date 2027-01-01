@@ -575,8 +575,14 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         model.configure(items: draft)
         name.text = piece?.name ?? (draft.isEmpty ? "素身小幽灵" : "未穿戴\(category.rawValue)")
         let minutes = progress.milliseconds / 60_000
+        #if MARCO_BUDDY_FITTING_TEST
+        totals.text = "测试版 · 全部 \(BuddyItem.all.count) 件单品已解锁"
+        let emptyHint = "选择单品，自由搭配"
+        #else
         totals.text = privateSpace ? "隐私空间的播放不计入解锁进度" :
             "已观看 \(minutes / 60) 小时 \(minutes % 60) 分钟"
+        let emptyHint = "累计观影解锁单品，可自由试穿"
+        #endif
         if let voucherItem = locked.first, pendingVoucher != nil {
             detail.text = "确认后将兑换并穿戴这一件单品"
             choose.setContent(title: "兑换「\(voucherItem.name)」", symbolName: "gift.fill")
@@ -596,7 +602,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             choose.setContent(title: "有 \(locked.count) 件尚未解锁", symbolName: "lock.fill")
             choose.isEnabled = false
         } else {
-            detail.text = draft.isEmpty ? "累计观影解锁单品，可自由试穿" :
+            detail.text = draft.isEmpty ? emptyHint :
                 draft.compactMap { BuddyItem.item($0)?.name }.joined(separator: " · ")
             choose.setContent(title: changed ? "保存搭配" : "当前搭配", symbolName: "checkmark")
             choose.isEnabled = changed

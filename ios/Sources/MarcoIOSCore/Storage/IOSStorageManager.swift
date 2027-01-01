@@ -1120,6 +1120,10 @@ public final class IOSStorageManager: @unchecked Sendable {
     private let buddyAccount = "MarcoBuddy.v1"
     private var companionProgress: MascotProgress?
     private var privateCompanion = MascotProgress()
+    #if MARCO_BUDDY_FITTING_TEST
+    private var fittingItems: [String]?
+    private var privateFittingItems: [String]?
+    #endif
     private var privateHistoryCache: [WatchHistoryItem] = []
     private var searchHistoryCache: [String] = []
     private var privateSearchHistoryCache: [String] = []
@@ -1348,6 +1352,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         companionProgress = readCodable(from: file("companion.json"))
         restoreBuddyBinding()
         privateCompanion = readCodable(from: file("private_companion.json")) ?? MascotProgress()
+        #if MARCO_BUDDY_FITTING_TEST
+        fittingItems = readCodable(from: file("buddy_fitting_test.json"))
+        privateFittingItems = readCodable(from: file("private_buddy_fitting_test.json"))
+        #endif
         privateHistoryCache = readCodable(from: file("private_history.json")) ?? []
         searchHistoryCache = readCodable(from: file("search_history.json")) ?? []
         privateSearchHistoryCache = readCodable(from: file("private_search_history.json")) ?? []
@@ -3056,10 +3064,15 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func mascotProgress(config: CmsConfig) -> MascotProgress {
         lock.lock()
         defer { lock.unlock() }
-        if isPrivateSpaceActive {
-            return (companionProgress ?? MascotProgress()).snapshot(privateChoice: privateCompanion)
-        }
-        return publicCompanionLocked(config: config).snapshot()
+        let inPrivateSpace = isPrivateSpaceActive
+        let progress = inPrivateSpace
+            ? (companionProgress ?? MascotProgress()).snapshot(privateChoice: privateCompanion)
+            : publicCompanionLocked(config: config).snapshot()
+        #if MARCO_BUDDY_FITTING_TEST
+        return progress.fittingPreview(wearing: inPrivateSpace ? privateFittingItems : fittingItems)
+        #else
+        return progress
+        #endif
     }
 
     public func drawMascot(config: CmsConfig, inPrivateSpace: Bool) -> String? {
@@ -3095,8 +3108,15 @@ public final class IOSStorageManager: @unchecked Sendable {
         guard isPrivateSpaceActive == inPrivateSpace else { return false }
         var progress = mascotProgress(config: config)
         guard change(&progress) else { return false }
+        #if MARCO_BUDDY_FITTING_TEST
+        // Test outfits must not overwrite an earned outfit or enter the device binding.
+        if inPrivateSpace { privateFittingItems = progress.equipped } else { fittingItems = progress.equipped }
+        let name = inPrivateSpace ? "private_buddy_fitting_test.json" : "buddy_fitting_test.json"
+        writeCodableAtomically(progress.equipped, to: file(name))
+        #else
         if inPrivateSpace { privateCompanion = progress } else { companionProgress = progress }
         writeCodableAtomically(progress, to: file(inPrivateSpace ? "private_companion.json" : "companion.json"))
+        #endif
         return true
     }
 
@@ -6712,6 +6732,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         companionProgress = nil
         restoreBuddyBinding()
         privateCompanion = MascotProgress()
+        #if MARCO_BUDDY_FITTING_TEST
+        fittingItems = nil
+        privateFittingItems = nil
+        #endif
         privateHistoryCache = []
         searchHistoryCache = []
         privateSearchHistoryCache = []

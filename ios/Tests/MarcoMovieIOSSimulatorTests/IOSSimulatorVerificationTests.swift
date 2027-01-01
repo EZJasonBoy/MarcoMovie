@@ -3308,6 +3308,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertEqual(preview.displayedItems, Set([6, 20, 11, 22]))
             grid.delegate?.collectionView?(grid, didSelectItemAt: IndexPath(item: 0, section: 0))
             XCTAssertEqual(preview.displayedItems, Set([6, 20, 11]))
+            #if MARCO_BUDDY_FITTING_TEST
+            XCTAssertTrue(BuddyItem.all.allSatisfy { before.canChoose($0.id) })
+            let save = try XCTUnwrap(findView(accessibilityIdentifier: "marco.mine.companion.choose", in: window) as? UIButton)
+            XCTAssertTrue(save.isEnabled)
+            #endif
             try await captureWindow(window, filename: "\(prefix)_buddy_fit.png", settleSeconds: 0.6)
             let reset = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.reset", in: window) as? UIButton)
             reset.sendActions(for: .touchUpInside)
@@ -3380,6 +3385,51 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             await settle(seconds: 0.2)
         }
     }
+
+    #if MARCO_BUDDY_FITTING_TEST
+    func testFittingAllItemsIsIsolatedFromEarnedOutfitAndTime() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let store = IOSStorageManager(storageDirectory: directory, keychain: InMemoryKeychainStore(), defaults: defaults)
+        defer {
+            store.flushPendingDiskWrites()
+            try? FileManager.default.removeItem(at: directory)
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let config = CmsConfig()
+        store.loadFromDisk()
+        let mix = ["avatar_punk_8", "buddy_piece_21", "buddy_piece_16", "buddy_piece_24"]
+        XCTAssertFalse(store.equipBuddy(mix, config: config, inPrivateSpace: false))
+        XCTAssertNotNil(store.drawMascot(config: config, inPrivateSpace: false))
+        store.flushPendingDiskWrites()
+        let normalFile = directory.appendingPathComponent("companion.json")
+        let original = try Data(contentsOf: normalFile)
+        XCTAssertEqual(BuddyItem.all.count, 23)
+        for piece in BuddyItem.all {
+            XCTAssertTrue(store.equipBuddy([piece.id], config: config, inPrivateSpace: false))
+        }
+        XCTAssertTrue(store.equipBuddy(mix, config: config, inPrivateSpace: false))
+        XCTAssertFalse(store.equipBuddy(["avatar_punk_6", "avatar_punk_8"], config: config, inPrivateSpace: false))
+        XCTAssertFalse(store.equipBuddy(["unknown"], config: config, inPrivateSpace: false))
+        store.setActiveSpace(isPrivate: true)
+        XCTAssertTrue(store.mascotProgress(config: config).equipped.isEmpty)
+        XCTAssertTrue(store.equipBuddy(["buddy_piece_16"], config: config, inPrivateSpace: true))
+        store.setActiveSpace(isPrivate: false)
+        store.flushPendingDiskWrites()
+        store.loadFromDisk()
+        let loaded = store.mascotProgress(config: config)
+        XCTAssertEqual(loaded.equipped, mix)
+        XCTAssertEqual(loaded.milliseconds, 0)
+        XCTAssertNil(loaded.bonus)
+        XCTAssertEqual(try Data(contentsOf: normalFile), original)
+        let normal = try JSONDecoder().decode(MascotProgress.self, from: original)
+        XCTAssertTrue(normal.equipped.isEmpty)
+        XCTAssertFalse(normal.canChoose("buddy_piece_16"))
+        store.setActiveSpace(isPrivate: true)
+        XCTAssertEqual(store.mascotProgress(config: config).equipped, ["buddy_piece_16"])
+    }
+    #endif
 
     func testLiveWalletHandlesDuplicateSubscriptionsFromBothEntryPoints() throws {
         let subs = [

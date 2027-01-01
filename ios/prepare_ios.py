@@ -6741,6 +6741,15 @@ def _pbx_id(tag: str) -> str:
     return hashlib.sha1(f"marco-ios::{tag}".encode("utf-8")).hexdigest()[:24].upper()
 
 
+def _buddy_fitting_test() -> bool:
+    # The device tests use Release too. Never enable fitting on tags, main or local builds.
+    return (
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_EVENT_NAME") == "push"
+        and os.environ.get("GITHUB_REF") == "refs/heads/feat/ios-native-buddy-fitting-test"
+    )
+
+
 def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNER_DIR) -> Path:
     runner_dir.mkdir(parents=True, exist_ok=True)
     info = {
@@ -6815,6 +6824,8 @@ def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNE
             },
         },
     }
+    if _buddy_fitting_test():
+        info["MarcoBuddyFittingTest"] = True
     plist_path = runner_dir / "Info.plist"
     plist_path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=False))
     return plist_path
@@ -7334,6 +7345,9 @@ def generate_xcodeproj(
     macro_gcc_defs = [f"{m}=1" for m in enabled_macros]
     swift_conds_debug = ["$(inherited)", "DEBUG"] + list(enabled_macros)
     swift_conds_release = ["$(inherited)"] + list(enabled_macros)
+    if _buddy_fitting_test():
+        swift_conds_debug.append("MARCO_BUDDY_FITTING_TEST")
+        swift_conds_release.append("MARCO_BUDDY_FITTING_TEST")
 
     include_search_paths = [
         "$(SRCROOT)/../Sources/CQuickJS/include",

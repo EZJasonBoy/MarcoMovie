@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 IOS_DIR = Path(__file__).resolve().parent
@@ -257,6 +258,32 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             light_simulator=True,
             sdk="iphonesimulator",
         )
+
+    def test_buddy_fitting_requires_a_push_to_the_isolated_test_branch(self) -> None:
+        branch = "refs/heads/feat/ios-native-buddy-fitting-test"
+        push = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": branch}
+        for env, enabled in (
+            ({}, False),
+            (push, True),
+            ({**push, "GITHUB_REF": "refs/heads/main"}, False),
+            ({**push, "GITHUB_REF": "refs/tags/ios-v0.9.4"}, False),
+            ({**push, "GITHUB_EVENT_NAME": "workflow_dispatch"}, False),
+            ({**push, "GITHUB_EVENT_NAME": "pull_request"}, False),
+            ({**push, "GITHUB_ACTIONS": "false"}, False),
+        ):
+            with self.subTest(env=env), patch.object(prepare_ios.os, "environ", env):
+                self.assertEqual(prepare_ios._buddy_fitting_test(), enabled)
+
+        fitting = prepare_ios._buddy_fitting_test()
+        info = plistlib.loads((prepare_ios.RUNNER_DIR / "Info.plist").read_bytes())
+        self.assertEqual(info.get("MarcoBuddyFittingTest", False), fitting)
+        pbx = plistlib.loads((prepare_ios.XCODEPROJ_DIR / "project.pbxproj").read_bytes())
+        configs = [item for item in pbx["objects"].values()
+                   if "SWIFT_ACTIVE_COMPILATION_CONDITIONS" in item.get("buildSettings", {})]
+        self.assertEqual({config["name"] for config in configs}, {"Debug", "Release"})
+        for config in configs:
+            conditions = config["buildSettings"]["SWIFT_ACTIVE_COMPILATION_CONDITIONS"]
+            self.assertEqual("MARCO_BUDDY_FITTING_TEST" in conditions, fitting)
 
     def test_companion_vertices_are_linear_float4_for_scenekit(self) -> None:
         header = struct.pack("<BBHI", 2, 3, 3, 3)
