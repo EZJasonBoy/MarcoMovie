@@ -11273,6 +11273,9 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let store = AppStateStore.shared
         let storage = store.storage
         let old = storage.netdiskCredential(for: "quark")
+        let oldStyle = window.overrideUserInterfaceStyle
+        window.overrideUserInterfaceStyle = landscape ? .dark : .light
+        defer { window.overrideUserInterfaceStyle = oldStyle }
         let previousMode = store.isSimulatorDemoMode
         store.isSimulatorDemoMode = true
         defer {
@@ -11321,6 +11324,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let sheet = try XCTUnwrap(nav.presentedViewController as? UINavigationController)
         let login = try XCTUnwrap(sheet.topViewController as? UpdateDriveLoginViewController)
         XCTAssertEqual(login.view.accessibilityIdentifier, "marco.update.login.quark")
+        XCTAssertEqual(login.traitCollection.userInterfaceStyle, update.traitCollection.userInterfaceStyle)
+        XCTAssertEqual(sheet.traitCollection.userInterfaceStyle, update.traitCollection.userInterfaceStyle)
         XCTAssertEqual(sheet.viewControllers.count, 1)
         try await captureWindow(window, filename: "\(prefix)_ota_login.png", settleSeconds: 0.10)
         try await waitUntil { nav.presentedViewController == nil && storage.netdiskCredential(for: "quark") == credential }

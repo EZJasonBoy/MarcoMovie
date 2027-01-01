@@ -10638,9 +10638,13 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             let source = self.tableView.cellForRow(at: IndexPath(row: 0, section: 0))
             self.startVerifiedIpaDownload(postAction: resume, sourceView: source, drive: key)
         })
-        MarcoModalPresenter.present(login, from: self, options: MarcoModalOptions(
+        let sheet = MarcoModalPresenter.present(login, from: self, options: MarcoModalOptions(
             detents: [.medium, .large], preferredFormSheetSize: CGSize(width: 400, height: 458),
             wrapInNavigationController: true))
+        // A locally themed settings window can differ from the saved app preference.
+        // Inherit live changes unless this particular page overrides the window.
+        let pageStyle = traitCollection.userInterfaceStyle
+        sheet.overrideUserInterfaceStyle = view.window?.traitCollection.userInterfaceStyle == pageStyle ? .unspecified : pageStyle
     }
 
     private func addScanActions(_ alert: UIAlertController, resume: PostDownloadTarget? = nil) {
