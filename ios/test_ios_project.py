@@ -315,6 +315,31 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             plate = prepare_ios.ASSETS_DIR / f"marco_coat_{index}.imageset" / f"coat_{index}.png"
             self.assertTrue(plate.read_bytes().startswith(b"\x89PNG"))
 
+    def test_buddy_paws_stay_planted_while_curling(self) -> None:
+        for index in (1, 2, 3, 4, 5, 7):
+            name = f"marco_companion_{index}"
+            mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
+            start = 8 + struct.unpack_from("<I", mesh, 4)[0]
+            joint, kind, count, _ = struct.unpack_from("<BBHI", mesh, start)
+            self.assertEqual((joint, kind), (10, 1))
+            body = start + 8
+            weights = body + count * 48
+            palette = weights + count * 16
+            paws = [0, 0]
+            for i in range(count):
+                x, y = struct.unpack_from("<ff", mesh, body + i * 48)
+                if y > -136:
+                    continue
+                side = int(x >= 0)
+                paws[side] += 1
+                self.assertEqual(struct.unpack_from("<4f", mesh, weights + i * 16), (1, 0, 0, 0))
+                self.assertEqual(struct.unpack_from("<H", mesh, palette + i * 8)[0], 16 + side)
+            self.assertGreater(min(paws), 10)
+        for y in range(-111, -137, -1):
+            weights, ids = prepare_ios._plant_paw(-60, y, bytes([160, 65, 30, 0]), bytes([0, 14, 16, 1]))
+            self.assertEqual(sum(weights), 255)
+            self.assertEqual(len(ids), 4)
+
     def test_motion_library_validation_and_lid_topology(self) -> None:
         # A small two-frame clip for every control, plus three matching lid meshes.
         animation = struct.pack("<8f", 18, *([2] * 7)) + bytes(14 * 55 * 16)

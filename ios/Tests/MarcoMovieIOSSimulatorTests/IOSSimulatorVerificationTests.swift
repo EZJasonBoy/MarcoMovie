@@ -3186,7 +3186,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 companion.react()
                 let ceremony = try XCTUnwrap(findSubview(ofType: MarcoBuddyReveal.self, in: window))
                 try await captureWindow(window, filename: "\(prefix)_buddy_gift.png", settleSeconds: 2.2)
-                await settle(seconds: 1.65)
+                await settle(seconds: 0.84)
+                try await captureWindow(window, filename: "\(prefix)_buddy_open.png", settleSeconds: 0.05)
+                for _ in 0..<40 {
+                    if ceremony.readyForScratchForTesting { break }
+                    await settle(seconds: 0.12)
+                }
+                XCTAssertTrue(ceremony.readyForScratchForTesting)
                 try await captureWindow(window, filename: "\(prefix)_buddy_frost.png", settleSeconds: 0.1)
                 ceremony.sampleScratchForTesting(complete: false)
                 try await captureWindow(window, filename: "\(prefix)_buddy_scratch.png", settleSeconds: 0.15)

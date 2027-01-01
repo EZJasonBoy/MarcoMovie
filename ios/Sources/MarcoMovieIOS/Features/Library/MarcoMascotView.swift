@@ -539,8 +539,10 @@ private final class CompanionRig {
         let blink: Float = motion == .breathe ? max(0, 1 - abs(t - 0.66) * 15) : 0
         let lidLift: Float = motion == .breathe ? 5 * envelope : 55 * release
         let arm: Float = motion == .breathe ? 0.10 * envelope : 1.22 * release
-        root.scale = SCNVector3(1 + squash * 0.45, 1 - squash, 1)
-        root.position.y = -143 * squash
+        // Leave room for the raised bow even when the lid tilts toward the camera.
+        let fit: Float = 1 - 0.095 * release
+        root.scale = SCNVector3((1 + squash * 0.45) * fit, (1 - squash) * fit, fit)
+        root.position.y = -143 * squash - 12 * release
         root.eulerAngles.y = yaw
         head.position.y = 33 + lidLift
         head.eulerAngles.z = motion == .open ? wave * 0.12 - release * 0.34 : -yaw * 0.16

@@ -245,6 +245,39 @@ final class MarcoBuddyReveal: UIView {
             let x = locations[n]
             fountain.emitterPosition = CGPoint(x: bounds.width*x, y: bounds.height*(n == 0 ? 0.5 : (n < 3 ? 0.32 : 0.18)))
             let colors: [UIColor] = [.systemYellow, .systemOrange, .systemPink, .systemTeal, .systemIndigo]
+            // Bring up a ring of spark trails behind the ribbon shower.
+            let rays = UIBezierPath()
+            let radius = side * (n == 0 ? 0.76 : 0.30)
+            for i in 0..<18 {
+                let a = CGFloat(i) * .pi / 9 + CGFloat(n) * 0.12
+                let length = radius * (i.isMultiple(of: 2) ? 1 : 0.72)
+                let dx = length * cos(a)
+                let dy = length * sin(a)
+                rays.move(to: CGPoint(x: dx * 0.12, y: dy * 0.12))
+                rays.addQuadCurve(to: CGPoint(x: dx, y: dy + length * 0.22),
+                                  controlPoint: CGPoint(x: dx * 0.72, y: dy * 0.72))
+            }
+            let halo = CAShapeLayer()
+            halo.path = rays.cgPath
+            halo.position = fountain.emitterPosition
+            halo.lineCap = .round
+            halo.lineWidth = n == 0 ? 3 : 2
+            halo.strokeColor = colors[n].cgColor
+            halo.fillColor = nil
+            halo.opacity = 0
+            layer.insertSublayer(halo, below: gift.layer)
+            let bloom = CAKeyframeAnimation(keyPath: "transform.scale")
+            bloom.values = [0.10, 0.65, 0.88, 1.0]
+            let shimmer = CAKeyframeAnimation(keyPath: "opacity")
+            shimmer.values = [0, 0.94, 0.48, 0]
+            let fireworks = CAAnimationGroup()
+            fireworks.duration = 0.82
+            bloom.duration = fireworks.duration
+            shimmer.duration = fireworks.duration
+            fireworks.animations = [bloom, shimmer]
+            fireworks.beginTime = halo.convertTime(CACurrentMediaTime(), from: nil) + Double(n)*0.15
+            halo.add(fireworks, forKey: "firework")
+            DispatchQueue.main.asyncAfter(deadline: .now()+1.6) { [weak halo] in halo?.removeFromSuperlayer() }
             fountain.emitterCells = colors.map { color in
                 let ribbon = CAEmitterCell()
                 let size = n == 0 ? CGSize(width: 7, height: 20) : CGSize(width: 4, height: 11)
@@ -277,6 +310,8 @@ final class MarcoBuddyReveal: UIView {
     }
 
     #if targetEnvironment(simulator)
+    var readyForScratchForTesting: Bool { phase == .scratch && veil.ready }
+
     func sampleScratchForTesting(complete: Bool) {
         if phase == .open { waitForScratch() }
         veil.sweep(complete: complete)

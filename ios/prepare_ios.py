@@ -6372,7 +6372,28 @@ def resolve_brand_horizontal_light_png(
     )
 
 
-def _scenekit_mesh(raw: bytes) -> bytes:
+def _plant_paw(x: float, y: float, influence: bytes, palette: bytes) -> tuple[bytes, bytes]:
+    # The sculpt's lateral mask protects the tail and satchel above the ankle,
+    # but it also left some wide toe tips attached to the pelvis. Fade to the
+    # planted ankle over the lower shin. At sole level there is no pelvis motion.
+    if y >= -111:
+        return influence, palette
+    foot = 16 if x < 0 else 17
+    if y <= -136:
+        return bytes((255, 0, 0, 0)), bytes((foot, 0, 0, 0))
+    t = (-111 - y) / 25
+    contact = t*t*(3 - 2*t)
+    keep = [(joint, round(amount * (1 - contact))) for joint, amount in zip(palette, influence)
+            if joint != foot and amount]
+    keep = sorted(keep, key=lambda pair: -pair[1])[:3]
+    used = sum(w for _, w in keep)
+    if used >= 255:
+        return influence, palette
+    keep += [(0, 0)] * (3 - len(keep))
+    return bytes([255-used] + [w for _, w in keep]), bytes([foot] + [j for j, _ in keep])
+
+
+def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
     """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
     animated = raw.startswith(b"MCM5")
     rigged = animated or raw.startswith(b"MCM4")
@@ -6424,13 +6445,19 @@ def _scenekit_mesh(raw: bytes) -> bytes:
         weight_buffer = bytearray()
         index_buffer = bytearray()
         fmt = "<32s4B8s" if painted else "<32s4B"
-        for geometry, r, g, b, a, *packed in struct.iter_unpack(fmt, data[start:end]):
+        planted = animated and character in (1, 2, 3, 4, 5, 7)
+        for vertex, (geometry, r, g, b, a, *packed) in enumerate(struct.iter_unpack(fmt, data[start:end])):
             mesh.extend(geometry)
             mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
             if painted:
                 influence, palette = packed[0][:4], packed[0][4:]
                 if sum(influence) != 255 or max(palette) > (17 if animated else 6):
                     raise ValueError("Invalid companion bone palette")
+                if planted:
+                    # All three corners of a fur triangle retain the root's weights.
+                    if kind != 3 or vertex % 3 == 0:
+                        root_xy = struct.unpack_from("<ff", geometry)
+                    influence, palette = _plant_paw(*root_xy, influence, palette)
                 if animated:
                     weight_buffer.extend(struct.pack("<4f", *(v / 255 for v in influence)))
                     index_buffer.extend(struct.pack("<4H", *palette))
@@ -6623,7 +6650,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         # The source tree only accepts text resources and PNGs.
         encoded = mesh.with_suffix(".mesh.b64").read_bytes()
         raw = zlib.decompress(base64.b64decode(encoded))
-        (folder / mesh.name).write_bytes(_scenekit_mesh(raw))
+        (folder / mesh.name).write_bytes(_scenekit_mesh(raw, character=index))
         _write_json(folder / "Contents.json", {
             "data": [{"filename": mesh.name, "idiom": "universal"}],
             "info": {"author": "xcode", "version": 1},
