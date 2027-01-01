@@ -3081,11 +3081,20 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func chooseMascot(_ id: String, config: CmsConfig, inPrivateSpace: Bool) -> Bool {
+        changeWardrobe(config: config, inPrivateSpace: inPrivateSpace) { $0.choose(id) }
+    }
+
+    public func equipBuddy(_ ids: [String], config: CmsConfig, inPrivateSpace: Bool) -> Bool {
+        changeWardrobe(config: config, inPrivateSpace: inPrivateSpace) { $0.equip(ids) }
+    }
+
+    private func changeWardrobe(config: CmsConfig, inPrivateSpace: Bool,
+                                change: (inout MascotProgress) -> Bool) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard isPrivateSpaceActive == inPrivateSpace else { return false }
         var progress = mascotProgress(config: config)
-        guard progress.choose(id) else { return false }
+        guard change(&progress) else { return false }
         if inPrivateSpace { privateCompanion = progress } else { companionProgress = progress }
         writeCodableAtomically(progress, to: file(inPrivateSpace ? "private_companion.json" : "companion.json"))
         return true

@@ -106,6 +106,7 @@ BRAND_HORIZONTAL_LIGHT_CANDIDATES = (
 )
 
 IOS_AVATAR_PRESETS_DIR = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Resources" / "avatars"
+BUDDY_ITEMS = range(2, 25)
 AVATAR_PRESET_NAMES: tuple[str, ...] = tuple(f"avatar_punk_{i}" for i in range(1, 9))
 
 RUNNER_DIR = IOS_DIR / "RunnerProject"
@@ -6397,7 +6398,8 @@ def _plant_paw(x: float, y: float, influence: bytes, palette: bytes) -> tuple[by
 
 def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
     """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
-    articulated = raw.startswith(b"MCM7")
+    accessory = raw.startswith(b"MCA1")
+    articulated = accessory or raw.startswith(b"MCM7")
     animated = articulated or raw.startswith(b"MCM5")
     rigged = animated or raw.startswith(b"MCM4")
     if not (rigged or raw.startswith(b"MCM1")) or len(raw) == 4:
@@ -6411,7 +6413,11 @@ def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
     data = memoryview(raw)
     offset = 4
     lid_stage = 11
-    if animated:
+    if accessory:
+        # Accessories bind directly to the bare ghost's 30 bones. Only the
+        # body carries a motion library, so mixed items stay frame-accurate.
+        mesh = bytearray(b"MCA2")
+    elif animated:
         # MCM7 has nine clips (including the full wake and walk), framing
         # and 18 bind pivots. Each sample adds 12 facial/ear transforms.
         header_bytes = (3 + 18) * 16 if articulated else 32
@@ -6626,7 +6632,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
     )
 
     # 7. MarcoBuddy portraits, with persistent avatar IDs (avatar_punk_1..8.imageset)
-    for preset_name in AVATAR_PRESET_NAMES:
+    for preset_name in (*AVATAR_PRESET_NAMES, *(f"buddy_item_{i}" for i in BUDDY_ITEMS)):
         src_png = IOS_AVATAR_PRESETS_DIR / f"{preset_name}.png"
         if not src_png.is_file():
             raise FileNotFoundError(f"Missing iOS preset avatar asset: {src_png}")
@@ -6656,7 +6662,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
 
     # Prebuilt 3D companions are data assets on both toolchains. No model
     # authoring dependencies are installed on build hosts or on the device.
-    for index in range(9):
+    for index in (0, 1, *BUDDY_ITEMS):
         name = f"marco_companion_{index}"
         mesh = IOS_AVATAR_PRESETS_DIR.parent / "companions" / f"{name}.mesh"
         folder = assets_dir / f"{name}.dataset"

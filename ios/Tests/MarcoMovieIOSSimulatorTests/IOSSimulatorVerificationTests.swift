@@ -3209,7 +3209,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 let starter = try XCTUnwrap(store.storage.mascotProgress(config: store.config).starter)
                 XCTAssertEqual(starter, MascotProgress.plainID)
                 XCTAssertEqual(companion.displayedIndex, 1)
-                XCTAssertEqual(companion.accessibilityLabel, UserProfile.presetAvatarDisplayName(for: starter))
+                XCTAssertEqual(companion.accessibilityLabel, "素身")
                 try await captureWindow(window, filename: "\(prefix)_mine_draw.png", settleSeconds: 0.20)
             }
             for key in ["favorites", "history", "media"] {
@@ -3218,7 +3218,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             var portraits = Set<Data>()
             for index in 1...8 {
                 companion.configure(index: index)
-                XCTAssertEqual(companion.accessibilityLabel, UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1]))
+                XCTAssertEqual(companion.accessibilityLabel, index == 1 ? "素身" : BuddyItem.all.first(where: { $0.slot == index })?.name)
                 try await captureWindow(window, filename: "\(prefix)_companion_\(index).png", settleSeconds: 0.20)
                 // The window renderer can omit Metal-backed views. Inspect
                 // actual SceneKit output as well as the page composition.
@@ -3269,6 +3269,24 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 companion.react()
             }
             XCTAssertEqual(portraits.count, 8)
+            for item in BuddyItem.all {
+                XCTAssertNotNil(UIImage(named: "buddy_item_\(item.slot)"))
+                companion.configure(items: [item.id])
+                XCTAssertEqual(companion.displayedItems, Set([item.slot]))
+            }
+            for slots in [[6, 19, 17, 22], [10, 20, 18, 24], [10, 18, 24]] {
+                let items = BuddyItem.all.filter { slots.contains($0.slot) }.map(\.id)
+                companion.configure(items: items)
+                XCTAssertEqual(companion.displayedItems, Set(slots))
+                for point in [MarcoMascotView.Viewpoint.front, .left, .back] {
+                    let sample = companion.inspectForTesting(point)
+                    XCTAssertGreaterThan(countOpaquePixels(sample), 120)
+                    let key = slots.map { String($0) }.joined(separator: "-")
+                    let file = "\(prefix)_mix_\(key)_\(point.rawValue).png"
+                    try XCTUnwrap(sample.pngData()).write(to: directory.appendingPathComponent(file))
+                }
+            }
+            companion.configure(items: store.storage.mascotProgress(config: store.config).equipped)
             let choose = try XCTUnwrap(findView(accessibilityIdentifier: "marco.mine.companion.picker", in: mineVC.view) as? UIButton)
             choose.sendActions(for: .touchUpInside)
             try await captureWindow(window, filename: "\(prefix)_companion_picker.png", settleSeconds: 0.6)
@@ -3279,6 +3297,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertGreaterThan(brand.bounds.width, 80)
             try assertCompanionRendered(preview.still(), index: try XCTUnwrap(preview.displayedIndex))
             let before = store.storage.mascotProgress(config: store.config)
+            let sections = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.categories", in: window) as? UISegmentedControl)
+            let grid = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.inventory", in: window) as? UICollectionView)
+            XCTAssertEqual(sections.numberOfSegments, 4)
+            for section in [0, 1, 2, 3] {
+                sections.selectedSegmentIndex = section
+                sections.sendActions(for: .valueChanged)
+                grid.delegate?.collectionView?(grid, didSelectItemAt: IndexPath(item: 1, section: 0))
+            }
+            XCTAssertEqual(preview.displayedItems, Set([6, 20, 11, 22]))
+            grid.delegate?.collectionView?(grid, didSelectItemAt: IndexPath(item: 0, section: 0))
+            XCTAssertEqual(preview.displayedItems, Set([6, 20, 11]))
+            try await captureWindow(window, filename: "\(prefix)_buddy_fit.png", settleSeconds: 0.6)
+            let reset = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.reset", in: window) as? UIButton)
+            reset.sendActions(for: .touchUpInside)
+            XCTAssertTrue(preview.displayedItems.isEmpty)
+            XCTAssertEqual(store.storage.mascotProgress(config: store.config).equipped, before.equipped)
             let inspect = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.inspect", in: window) as? UIButton)
             inspect.sendActions(for: .touchUpInside)
             await settle(seconds: 0.7)
@@ -3298,7 +3332,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             await settle(seconds: 0.6)
             XCTAssertNil(findView(accessibilityIdentifier: "marco.buddy.orbit.model", in: window))
             let replay = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.replay", in: window) as? UIButton)
-            if before.bonus == nil && UserProfile.presetAvatarIds.contains(where: { !before.canChoose($0) }) {
+            if before.bonus == nil && BuddyItem.all.contains(where: { !before.canChoose($0.id) }) {
                 var owner: UIResponder? = preview
                 while let node = owner, !(node is UIViewController) { owner = node.next }
                 let pickerVC = try XCTUnwrap(owner as? UIViewController)
@@ -3328,7 +3362,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             await settle(seconds: 0.25)
             XCTAssertNil(rerun.window)
             XCTAssertEqual(before, store.storage.mascotProgress(config: store.config))
-            XCTAssertEqual(companion.displayedIndex, before.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }.map { $0 + 1 })
+            XCTAssertEqual(companion.displayedIndex, before.equipped.last.flatMap { BuddyItem.item($0)?.slot } ?? 1)
         }
 
         // 6. Settings grouped destinations and playback shortcuts

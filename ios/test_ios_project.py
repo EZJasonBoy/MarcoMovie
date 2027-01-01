@@ -326,44 +326,50 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertGreaterEqual(project.count(prepare_ios._pbx_id("bfile:" + prepare_ios.BUDDY_FONT)), 2)
 
     def test_buddy_depth_and_eyelids(self) -> None:
-        for index in range(1, 9):
-            name = f"marco_companion_{index}"
-            mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
-            offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
-            self.assertEqual(mesh[:4], b"MCM8", index)
-            joints, *clips = struct.unpack_from("<10f", mesh, 8)
-            self.assertEqual(joints, 30, index)
-            self.assertTrue(all(2 <= length <= 240 for length in clips))
-            self.assertEqual(offset, 8 + 16 * (21 + 91 * sum(map(int, clips))))
-            surface, lids = [], []
-            while offset < len(mesh):
-                joint, kind, count, indices = struct.unpack_from("<BBHI", mesh, offset)
-                offset += 8
-                self.assertEqual(joint, 10)
-                self.assertIn(kind, (0, 2, 4), "No portrait layers, fur or visor overlays")
-                if joint == 10 and kind != 3:
-                    surface.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
-                    if mesh.startswith(b"MCM8"):
-                        for n in range(count):
-                            bone = struct.unpack_from("<H", mesh, offset+64*count+8*n)[0]
-                            if 24 <= bone <= 27:
-                                lids.append(struct.unpack_from("<3f", mesh, offset+48*n))
-                elif joint == 13:
-                    lids.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
-                offset += count*(72 if joint == 10 else 48) + indices*2
-            for y0, y1, depth in ((28, 66, 85), (-78, -39, 63)):
-                z = [z for x,y,z in surface if y0 <= y <= y1 and abs(x) < 24]
-                self.assertGreater(max(z) - min(z), depth, (index, y0))
-            self.assertGreater(len(lids), 300)
-            self.assertGreater(min(z for _,_,z in lids), 0, index)
+        index = 1
+        name = f"marco_companion_{index}"
+        mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
+        offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
+        self.assertEqual(mesh[:4], b"MCM8", index)
+        joints, *clips = struct.unpack_from("<10f", mesh, 8)
+        self.assertEqual(joints, 30, index)
+        self.assertTrue(all(2 <= length <= 240 for length in clips))
+        self.assertEqual(offset, 8 + 16 * (21 + 91 * sum(map(int, clips))))
+        surface, lids = [], []
+        while offset < len(mesh):
+            joint, kind, count, indices = struct.unpack_from("<BBHI", mesh, offset)
+            offset += 8
+            self.assertEqual(joint, 10)
+            self.assertIn(kind, (0, 2, 4), "No portrait layers, fur or visor overlays")
+            if joint == 10 and kind != 3:
+                surface.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
+                if mesh.startswith(b"MCM8"):
+                    for n in range(count):
+                        bone = struct.unpack_from("<H", mesh, offset+64*count+8*n)[0]
+                        if 24 <= bone <= 27:
+                            lids.append(struct.unpack_from("<3f", mesh, offset+48*n))
+            elif joint == 13:
+                lids.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
+            offset += count*(72 if joint == 10 else 48) + indices*2
+        for y0, y1, depth in ((28, 66, 85), (-78, -39, 63)):
+            z = [z for x,y,z in surface if y0 <= y <= y1 and abs(x) < 24]
+            self.assertGreater(max(z) - min(z), depth, (index, y0))
+        self.assertGreater(len(lids), 300)
+        self.assertGreater(min(z for _,_,z in lids), 0, index)
 
     def test_all_buddy_solids_are_closed_and_oriented(self) -> None:
         # Merge the material seams by position AND skin. A split across
         # different bone palettes would tear open when the character moves.
-        for index in range(1, 9):
+        catalog = (IOS_DIR / "Sources/MarcoIOSCore/Playback/MascotProgress.swift").read_text("utf-8")
+        self.assertEqual(sorted(map(int, re.findall(r"\.init\(slot: (\d+),", catalog))), list(range(2, 25)))
+        for index in range(1, 25):
             name = f"marco_companion_{index}"
             mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
-            offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
+            self.assertEqual(mesh[:4], b"MCM8" if index == 1 else b"MCA2", index)
+            offset = 8 + struct.unpack_from("<I", mesh, 4)[0] if index == 1 else 4
+            if index > 1:
+                preview = prepare_ios.ASSETS_DIR / f"buddy_item_{index}.imageset" / f"buddy_item_{index}_3x.png"
+                self.assertEqual(struct.unpack_from(">II", preview.read_bytes(), 16), (192, 192))
             vertices, directed = {}, set()
             materials = set()
             while offset < len(mesh):
@@ -387,8 +393,12 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                             self.assertNotIn((u,v), directed, index)
                             directed.add((u,v))
                 offset = end + 2*indices
-            # Satin and eyes on the bare ghost, plus a textile on each costume.
-            self.assertEqual(materials, {0, 2} if index == 1 else {0, 2, 4}, index)
+            self.assertEqual(offset, len(mesh))
+            self.assertTrue(directed and materials, index)
+            if index == 1:
+                self.assertEqual(materials, {0, 2})
+            else:
+                self.assertTrue(materials <= {0, 2, 4}, index)
             self.assertTrue(all((b,a) in directed for a,b in directed), index)
 
     def test_direct_buddy_code_issuer(self) -> None:
@@ -415,36 +425,32 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertRegex(values["id"], r"^[0-9a-f]{32}$")
 
     def test_wardrobe_keeps_one_floating_hem_and_shared_bindings(self) -> None:
-        reference = None
-        for index in range(1, 9):
-            name = f"marco_companion_{index}"
-            mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
-            start = 8 + struct.unpack_from("<I", mesh, 4)[0]
-            joint, kind, count, _ = struct.unpack_from("<BBHI", mesh, start)
-            self.assertEqual((joint, kind), (10, 0))
-            body = start + 8
-            weights = body + count * 48
-            palette = weights + count * 16
-            hem = []
-            moving = [0, 0]
-            for i in range(count):
-                point = struct.unpack_from("<3f", mesh, body + i * 48)
-                x, y, _ = point
-                if y >= -84:
-                    continue
-                side = int(x >= 0)
-                w = struct.unpack_from("<4f", mesh, weights + i * 16)
-                joints = struct.unpack_from("<4H", mesh, palette + i * 8)
-                self.assertEqual(joints, (1, 3 + side, 0, 0))
-                self.assertAlmostEqual(sum(w), 1)
-                if .05 < w[1] < .95:
-                    moving[side] += 1
-                hem.append((point, w, joints))
-            self.assertGreater(min(moving), 100)
-            self.assertGreater(len(hem), 2000)
-            if reference is None:
-                reference = hem
-            self.assertEqual(hem, reference, index)
+        index = 1
+        name = f"marco_companion_{index}"
+        mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
+        start = 8 + struct.unpack_from("<I", mesh, 4)[0]
+        joint, kind, count, _ = struct.unpack_from("<BBHI", mesh, start)
+        self.assertEqual((joint, kind), (10, 0))
+        body = start + 8
+        weights = body + count * 48
+        palette = weights + count * 16
+        hem = []
+        moving = [0, 0]
+        for i in range(count):
+            point = struct.unpack_from("<3f", mesh, body + i * 48)
+            x, y, _ = point
+            if y >= -84:
+                continue
+            side = int(x >= 0)
+            w = struct.unpack_from("<4f", mesh, weights + i * 16)
+            joints = struct.unpack_from("<4H", mesh, palette + i * 8)
+            self.assertEqual(joints, (1, 3 + side, 0, 0))
+            self.assertAlmostEqual(sum(w), 1)
+            if .05 < w[1] < .95:
+                moving[side] += 1
+            hem.append((point, w, joints))
+        self.assertGreater(min(moving), 100)
+        self.assertGreater(len(hem), 2000)
 
     def test_legacy_paw_binding(self) -> None:
         for y in range(-111, -137, -1):
@@ -5801,7 +5807,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         lib_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
         ).read_text(encoding="utf-8")
-        for token in ("marco.mine.greeting_label", "marco.mine.companion", "marco.mine.companion.picker", "chooseMascot(", "profileGreetingForTesting"):
+        for token in ("marco.mine.greeting_label", "marco.mine.companion", "marco.mine.companion.picker", "equipBuddy(", "profileGreetingForTesting"):
             self.assertIn(token, lib_src, f"LibraryViewController.swift missing {token}")
         self.assertIn("cardHeight + 16.0", math_src, "upwardCardFanLayouts must use refined compact vertical spacing with wider arc")
 

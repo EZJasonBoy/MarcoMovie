@@ -1,12 +1,12 @@
 """MarcoBuddy satin wardrobe | Blender 5.2, NumPy, SciPy.
 Run offline with Python 3.13 and bpy 5.2, numpy and scipy. No Blender
 dependencies are required by prepare_ios.py, the app or the CI build.
-Set BUDDY to the outfit slot (1..8) and BUDDY_OUT to a scratch directory.
-Asset slots: bare ghost, moth, popcorn, jellyfish, cat, checker beanie,
-pilot, magician. See MascotProgress.wardrobeIDs for presentation order.
-Copy suit-N.mesh.b64 to Resources/companions/marco_companion_N.mesh.b64.
-For portraits render 0_0_2_1 at SIZE=620 SAMPLES=14 and downsample to
-256x256. Slot 6 retains the original illustration as the profile avatar.
+Set BUDDY to 1 (body), 2–10 (headwear), 11–18 (clothes), 19–21 (glasses)
+or 22–24 (back). BUDDY_OUT specifies the output directory. Each accessory
+binds to the same animated body and exports only its own weighted geometry.
+Copy part-N.mesh.b64 to Resources/companions/marco_companion_N.mesh.b64.
+For inventory thumbnails render 0_0_3_1 at SIZE=384 SAMPLES=9 then
+downsample to 192x192 in Resources/avatars/buddy_item_N.png.
 EXPORT=1 writes the mobile rig. SAVE=1 saves the animated .blend instead.
 Additional arguments: yaw_pitch_closeup_frame, e.g. -35_5_0_60.
 """
@@ -94,7 +94,9 @@ def geo(name, p, f, m, par):
     data.update()
     data.polygons.foreach_set("use_smooth", np.ones(len(data.polygons), bool))
     data.materials.append(m)
-    return put(D.objects.new(name, data), par, (0, 0, 0))
+    obj = put(D.objects.new(name, data), par, (0, 0, 0))
+    obj["piece"] = piece
+    return obj
 
 
 def grid(q, wrap=True, reverse=False):
@@ -149,9 +151,12 @@ def pipe(name, pts, r, m, par, sides=12, n=42):
 
 # All objects are authored in one rest space, Y up and +Z facing the user.
 # The same weights bend the source surfaces for Cycles and for SceneKit.
-look = int(os.environ.get("BUDDY", "6"))
-assert 1 <= look <= 8
-
+slot = int(os.environ.get("BUDDY", "1"))
+assert 1 <= slot <= 24
+piece = 1
+# Mesh groups are authored around the same unclothed body. The output
+# contains only the chosen item, with no baked face or extra animation.
+look = {11: 2, 12: 3, 13: 4, 14: 5, 15: 7, 16: 8, 17: 9, 18: 10, 19: 9, 22: 2, 23: 7}.get(slot, slot)
 floor_y = -107
 center_y = 22
 
@@ -343,20 +348,11 @@ rouge = np.exp(-(((abs(x) - eyeX - 9) / 9.58) ** 2) - ((y - eyeY + 19.5) / 9.32)
 pigment = mix(pigment, tint(("ff9566")), rouge * 0.88)
 # Soft ambient occlusion under the cuff and tongue. This is a vertex
 # gradient, also visible in the app; it contains no image of the face.
-top = np.exp(-np.square((y - 72 + 21 * (x / 57) ** 2) / 9.5))
+
 mouth = np.exp(-np.square((x - 4) / 12) - np.square((y - 4) / 8)) * step(15, 45, z)
 socket = np.hypot((abs(x) - eyeX) / 10.3, (y - eyeY) / 12.9)
 shade = np.exp(-(((socket - 0.95) / 0.23) ** 2)) * step(18, 26, z) * step(39, 54, y)
-pigment = (
-    pigment
-    * (
-        1
-        - 0.34 * shade
-        - (0.54 if look == 6 else 0 if look == 1 else 0.16) * top
-        - 0.65 * mouth
-        - 0.097 * step(22, 52, x)
-    )[..., None]
-)
+pigment = pigment * (1 - 0.34 * shade - 0.65 * mouth - 0.097 * step(22, 52, x))[..., None]
 clothBody = q.copy()
 clothRows = q[:, :, 1].mean(axis=1)
 paint(geo("Contour", q, grid(q), coat, spine), pigment)
@@ -511,6 +507,7 @@ def knit(rows, palette, par, tilt=0):
 
 
 if look == 6:
+    piece = 6
     knit(
         [
             (80, 47, 43),
@@ -610,7 +607,7 @@ def trim(tag, path, diam, mat0, par=head, steps=102):
     pipe(tag, path(v).reshape(-1, 3), diam, mat0, par, 12, steps)
 
 
-def hat(rows, curve=0.0, tilt=0.0):
+def hat(rows, material, curve=0.0, tilt=0.0):
     q = loft(rows, 69, 144)
     x, y, z = q.transpose(2, 0, 1)
     y += tilt * x - curve * (x / 58) ** 2 * step(130, 79, y)
@@ -634,9 +631,10 @@ def tailored(x, y, radius):
     y, x = np.broadcast_arrays(y, x)
     if x.ndim == 0:
         return tailored(x.reshape(1), y.reshape(1), radius).reshape(3)
+
     from scipy.ndimage import map_coordinates
 
-    a = (x + pi) * clothBody.shape[1] / (2 * pi)
+    a = (x + pi) * 220 / (2 * pi)
     b = np.interp(y, clothRows, np.arange(len(clothRows)))
     c = np.stack(
         [
@@ -722,6 +720,7 @@ def wing(s, pts, rs, width, material, bone, cols, veil=False):
 
 
 if look == 2:
+    piece = 2
     # Indigo velvet moon moth
     q = hat(
         [
@@ -733,6 +732,7 @@ if look == 2:
             (126, -6, 0, 29, 22),
             (131, -7, 0, 0.05, 0.05),
         ],
+        ink,
         20,
         -0.045,
     )
@@ -766,6 +766,7 @@ if look == 2:
             ["31264d", "7e62ab", "f6b678"],
             True,
         )
+        piece = 22
         wing(
             s,
             [(26, -17, -18), (69, 8, -37), (95, 53, -47), (119, 79, -43), (123, 92, -35)],
@@ -786,10 +787,12 @@ if look == 2:
             ["271c47", "565198", "fdc38a"],
             True,
         )
+        piece = 2
         pipe("Drop chain", [(s * 57, 59, 14), (s * 63, 46, 17), (s * 65, 36, 17)], 0.64, gild, head, 10, 23)
         facet([65 * s, 30, 17], 6.5, gild, head)
         for h in [44, 57]:
             ball("Seed pearl", (s * (65 - (h - 36) * 0.36), h, 17), (1.7, 1.7, 1.7), pearl, head)
+    piece = 11
     cowl("493471")
     bodycape(ink, gild, length=38, ruffle=9, offset=0)
     for a in np.linspace(-pi, pi, 16, endpoint=False):
@@ -798,6 +801,7 @@ if look == 2:
     squash("Opal", [0, -23, 67], [3.1, 4.7, 1.78], swatch("80cdf7"), spine)
 
 if look == 3:
+    piece = 3
     # Cinema popcorn, fluffy tips with a caramel gradient and red paper concertina frill
     red = cloth("c9253c")
     butter = cloth("ffdf8c")
@@ -836,6 +840,7 @@ if look == 3:
     for h in [0, 1]:
         trim("Lip", lambda a: circ(a, h), 1.83, red)
     crown_badge(vec(34, 73, 51), 15, gild, head)
+    piece = 12
     q = skirt(a, v, 38, 8, -1)
     q[:, :, 2] += np.sin(a * 20) * 2 * v * np.cos(a)
     q[:, :, 0] += np.sin(a * 20) * 2 * v * np.sin(a)
@@ -850,6 +855,7 @@ if look == 3:
     crown_badge(vec(0, -18, 71), 11, gild, spine)
 
 if look == 4:
+    piece = 4
     # Lantern jelly. Opaline radial flutes fade from lavender into seafoam.
     aqua = cloth("56bccc")
     q = hat(
@@ -863,6 +869,7 @@ if look == 4:
             (143, 0, 0, 30, 26),
             (146, 0, 0, 0.09, 0.09),
         ],
+        aqua,
         4,
         0.028,
     )
@@ -897,6 +904,7 @@ if look == 4:
             squash("Sea glass", ribbon[-1], (4.2, 7.3, 4.2), swatch("69d7ea"), bone)
             for i in [13, 35, 62]:
                 ball("Pearl", ribbon[i], [2.37] * 3, pearl, bone)
+    piece = 13
     cowl("398eb5")
     q = skirt(np.linspace(-pi, pi, 168, endpoint=False)[None, :], np.linspace(0, 1, 44)[:, None], 35, 10, -2)
     paint(
@@ -907,6 +915,7 @@ if look == 4:
     facet([0, -18, 67], 12, gild, spine)
 
 if look == 5:
+    piece = 5
     # Black cat hood and a Highland tartan, finished with a bell and brass studs.
     soot = cloth("292539")
     q = hat(
@@ -919,6 +928,7 @@ if look == 5:
             (126, 0, 0, 24, 20),
             (130, 0, 0, 0.01, 0.01),
         ],
+        soot,
         19,
         0.025,
     )
@@ -955,6 +965,7 @@ if look == 5:
         arch("Ring", vec(66, h, 0), 1.2, gild, ears[1], vec(6, -1.4, 0), vec(0, 0, 9))
     for x in [-14, 0, 14]:
         facet([x, 85 + 6 * (x == 0), 52 - x * x * 0.007], 7 if x == 0 else 3.6, gild)
+    piece = 14
     a = np.linspace(-pi, pi, 200, endpoint=False)[None, :]
     v = np.linspace(0, 1, 60)[:, None]
     q = skirt(a, v, 32, 5, 0)
@@ -976,6 +987,7 @@ if look == 5:
     pipe("Hole line", [(0, -28, 75), (0, -32, 74), (0, -36, 69)], 0.72, plum, spine)
     arch("Ring", vec(0, -15, 66), 1.56, gild, spine, vec(4, 0, 0), vec(0, 5, 0))
 if look == 7:
+    piece = 7
     # Aviator, leather ear protectors and a racing stripe over the helmet.
     leather = cloth("81442f")
     q = hat(
@@ -987,6 +999,7 @@ if look == 7:
             (125, 0, 0, 26, 23),
             (130, 0, 0, 0.1, 0.1),
         ],
+        leather,
         13,
     )
     x, y, z = q.transpose(2, 0, 1)
@@ -1026,7 +1039,9 @@ if look == 7:
                 ["ffa82d", "fff7c8", "ffdf94"],
             )
     pipe("Bridge", [(-7, 91, 58), (0, 92, 59), (7, 91, 58)], 3.6, gold, head)
+    piece = 15
     cowl("188e90")
+    piece = 23
     for i in range(2):
         wing(
             1,
@@ -1043,8 +1058,10 @@ if look == 7:
             ["124855", "169b99", "80ddb4"],
             True,
         )
+    piece = 15
     crown_badge(vec(-28, -16, 62.5), 11, gild, spine)
 if look == 8:
+    piece = 8
     # Magician, an asymmetric crumpled felt hat, an embroidered cape and a long tassel.
     felt = cloth("462d5e")
     q = loft(
@@ -1112,12 +1129,313 @@ if look == 8:
     ]:
         facet([x, y, np.max(q[:, :, 2] - np.hypot(q[:, :, 0] - x, q[:, :, 1] - y)) + 1.3], r, pearl)
     moon(np.array([-20, 96, 60]), 13, gild, head)
+    piece = 16
     bodycape(felt, gild, length=46, ruffle=7)
     cowl("752749")
     for a in np.linspace(-pi, pi, 16, endpoint=False):
         crown_badge(skirt(a, 0.62, 46, 7, 0) + [1.5 * sin(a), 0, 1.5 * cos(a)], 4, gild, spine)
     facet([0, -23, 65], 13, gild, spine)
     squash("Garnet", [0, -23, 68], [4.5, 5.1, 3], swatch("f34e60"), spine)
+
+
+# Sculpt the fabric around the moving ghost instead of a rigid cylinder.
+def jacket(material, width, hues):
+    a = np.linspace(-pi, pi, 224, endpoint=False)[None, :]
+    t = np.linspace(0, 1, 66)[:, None]
+
+    def at(a, t, d=0):
+        y = -7 - 8 * np.cos(a) - (width + 3.8 * np.cos(2 * a) + 2 * np.sin(a)) * t + 5 * np.sin(a) ** 2
+        radius = 4.8 + 4 * t + 3.4 * np.sin(a) ** 6 * np.cos(t * pi * 0.85) + 0.9 * np.sin(4 * pi * t + 3 * a) + d
+        return tailored(a, y, radius)
+
+    q = at(a, t)
+    paint(geo("Cape jacket", q, grid(q, True, True), material, spine), hues(a, t))
+    trim("Cape seam", lambda a: at(a, 1), 1.75, material, spine, 228)
+    return at
+
+
+def panel(name, path, ma, par=spine, flip=False):
+    u = np.linspace(0, 1, 36)[None, :]
+    v = np.linspace(0, 1, 54)[:, None]
+    q = path(u, v)
+    return geo(name, q, grid(q, False, flip), ma, par)
+
+
+if look == 9:
+    piece = 9
+    # Racer. Black moto jacket with asymmetrical snap-down lapels and a silk band.
+    onyx = swatch("191924", 0.47, 0.08)
+    leather = swatch("302f3d", 0.4, 0.09)
+    scarlet = swatch("dd1830", 0.44)
+    alloy = swatch("c8d1d6", 0.32, 0.02, 0.55)
+
+    def bike(x, t):
+        a = np.abs(x)
+        col = mix(tint("171724"), tint("343443"), step(0.64, 0.82, a) + 0 * t)
+        col = mix(
+            col, tint("ce1025"), step(0.46, 0.67, a) * step(0.061, 0.02, abs(t - 0.32 + 0.125 * np.cos(2 * x)))
+        )
+        col = mix(
+            col, tint("faf1e5"), step(0.6, 0.76, a) * step(0.037, 0.015, abs(t - 0.46 + 0.14 * np.cos(2 * x)))
+        )
+        col = mix(col, tint("12141e"), step(0.86, 0.94, t))
+        return col
+
+    piece = 17
+    jacketAt = jacket(onyx, 47, bike)
+    for s in [-1, 1]:
+
+        def lapel(u, v):
+            a = s * (0.04 + 0.77 * (1 - v) + u * (0.19 + 0.31 * np.sin(v * pi)))
+            return jacketAt(a, 0.60 * v + 0.07 * u + 0.10 * np.sin(v * pi), 3.5 + 1.6 * np.sin(u * pi))
+
+        panel("Cape lapel", lapel, leather, spine, s > 0)
+        pipe("Cape piping", lapel(np.array([0.98]), np.linspace(0.03, 0.98, 30)), 0.8, alloy, spine)
+        for u, v in [(0.8, 0.22), (0.75, 0.74)]:
+            ball("Cape rivet", lapel(u, v) + [s * 0.7, 0, 1.1], [1.65] * 3, alloy, spine)
+        for i in range(4):
+            pos = jacketAt(s * (1.3 + i * 0.22), 0.12, 1.2)
+            ball("Cape stud", pos, [1.95] * 3, alloy, spine)
+        flap = lambda u, v: jacketAt(s * (0.36 + u * 0.47), 0.8 - u * 0.14, 1.1)
+        pipe("Cape zipper", flap(np.linspace(0, 1, 16), 0), 0.88, alloy, spine)
+        squash("Cape tab", flap(0.07, 0) + [0, -2, 1.7], [1.55, 3, 0.8], alloy, spine, -18 * s)
+    pipe(
+        "Cape zip", [jacketAt((0.83 - i) * 0.28, i, 1.1) for i in np.linspace(0.25, 0.98, 22)], 1.37, alloy, spine
+    )
+    for a in [0.24, 0.31, 0.38, 0.45, 0.52, 0.59, 0.66, 0.73, 0.8, 0.87, 0.94]:
+        ball("Cape tooth", jacketAt((0.83 - a) * 0.28, a, 2.45), [2, 0.53, 0.49], onyx, spine)
+    for a0 in [-0.06, 0.02]:
+        trim(
+            "Scarf",
+            lambda x: tailored(x, -7 - 7 * np.cos(x) + 2.6 * np.sin(x * 3 + 10 * a0) + 46 * a0, 5),
+            4.1,
+            scarlet,
+            spine,
+        )
+    arch("Chain", vec(0, -21, 62), 1.41, alloy, spine, vec(5, 0, 0), vec(0, 5, 0))
+    piece = 19
+    # Slim swept lenses, folded along the brow and wrapping toward the temples.
+    for s in [-1, 1]:
+
+        def lens(u, v):
+            x = 5 + 49 * u
+            y = 56 + 6 * u - 0.35 * np.cos(5 * u) - v * (19 + 6 * np.sin(u * pi) - 12 * u**6)
+            z = 58 - 29 * u**2 - v * 1.7
+            return vec(s * x, y, z)
+
+        u = np.linspace(0, 1, 30)
+        obj = panel("Visor", lens, onyx, head, s > 0)
+        a = np.linspace(0, 1, 36)[None, :]
+        b = np.linspace(0, 1, 54)[:, None]
+        shade = mix(tint("211834"), tint("13121d"), step(0.08, 0.82, b) + a * 0)
+        shade = mix(shade, tint("c73447"), step(0.65, 1, b) * 0.71)
+        shade = mix(
+            shade,
+            tint("f6a79e"),
+            step(0.06, 0.026, abs(a - 0.26 + 0.33 * b)) * 0.51
+            + step(0.021, 0.011, abs(a - 0.36 + 0.33 * b)) * 0.34,
+        )
+        paint(obj, shade)
+        for h in [0.0, 1.0]:
+            pipe("Rim", lens(u, h), 1.58, onyx, head)
+            pipe("Rim", lens(h, u), 1.58, onyx, head)
+        pipe("Temple", [lens(1, 0.12), [s * 57, 59, 14], [s * 54, 52, -10]], 2.59, onyx, head)
+        for x in [0.81, 0.91]:
+            ball("Stud", lens(x, 0.02) + [0, 0, 1.7], [1.04] * 3, alloy, head)
+    pipe("Bridge", [(-7, 50, 58), (0, 51, 58), (7, 50, 58)], 2.64, onyx, head)
+    piece = 9
+    # Crimson headband, the knot and two tapered tails are visible from behind.
+    a = np.linspace(-pi, pi, 178, endpoint=False)[None, :]
+    v = np.linspace(0, 1, 45)[:, None]
+
+    def band(a, v):
+        y = 73 + 18 * v - 6 * np.sin(a) ** 2 + 6 * np.sin(a) + 1.6 * np.sin(3 * a + v * 2)
+        q = tailored(a, y, 4 + 0.67 * np.sin(v * 9 + a))
+        return q
+
+    q = band(a, v)
+    dye = mix(tint("b90b25"), tint("fc2c42"), 0.5 + 0.44 * np.sin(a * 3 + v * 9))
+    dye = mix(dye, tint("ffbea1"), 0.79 * step(0.05, 0.018, np.abs(v - 0.19)))
+    paint(geo("Band", q, grid(q), scarlet, head), dye)
+    for t0 in [0, 1]:
+        trim("Binding", lambda a: band(a, t0), 1.5, scarlet, head)
+    squash("Knot", (-46, 67, -28), (14, 12, 13), scarlet, head)
+    for i in range(2):
+        wing(
+            -1,
+            [
+                (41, 69, -25),
+                (69, 72 - i * 10, -39),
+                (92 - i * 11, 97 - 39 * i, -36),
+                (110 - i * 12, 103 - 39 * i, -27),
+            ],
+            [6, 11, 10, 0.12],
+            0.28,
+            scarlet,
+            ears[0],
+            ["8f0b17", "ff2b3c", "c51d2b"],
+        )
+
+if look == 10:
+    piece = 10
+    # Stratospheric pilot. Raised polarized visor, swept carbon fins, segmented yoke.
+    titanium = swatch("cddde8", 0.31, 0.03, 0.55)
+    chalk = swatch("ecf6ff", 0.36)
+    carbon = swatch("121c37", 0.41)
+    indigo = swatch("183494", 0.39, 0.07, 0.26)
+    neon = swatch("4eebff", 0.21, 0.1, 0.13)
+    q = hat(
+        [
+            (64, 0, 0, 53, 46),
+            (68, 0, 0, 63, 56),
+            (88, 0, -1, 64, 59),
+            (112, 0, -4, 57, 51),
+            (129, 0, -5, 40, 36),
+            (136, 0, -5, 20, 18),
+            (138, 0, -5, 0.1, 0.1),
+        ],
+        chalk,
+        23,
+    )
+    x, y, z = q.transpose(2, 0, 1)
+    y -= step(92, 59, y) * step(3, -25, z) * 28.0
+    z -= step(97, 54, y) * step(3, -25, z) * 2.5
+    dye = mix(tint("e9f0ff"), tint("1b47b6"), step(11, 9, abs(x)) + 0.96 * step(2.7, 1.8, abs(abs(x) - 18)))
+    dye = mix(dye, tint("101c38"), step(87, 78, y))
+    paint(geo("Helm", q, grid(q), chalk, head), dye)
+
+    def glass(u, v):
+        a = u * 2.86 - 1.43
+        x = (67 - 8 * v) * np.sin(a)
+        y = 72 + 33 * v - (21 - 18 * v) * np.sin(a) ** 2 - 4 * np.cos(a * 4)
+        z = (66 - 6 * v) * np.cos(a) - 1
+        return vec(x, y, z)
+
+    q = glass(np.linspace(0, 1, 138)[None, :], np.linspace(0, 1, 48)[:, None])
+    x, y, z = q.transpose(2, 0, 1)
+    dye = mix(tint("173a85"), tint("0a1336"), step(69, 101, y))
+    dye = mix(dye, tint("23d1f9"), step(87, 61, y) * 0.52)
+    dye = mix(dye, tint("629ace"), step(33, 35, x + y * 0.81 - 13) * step(52, 48, x + y * 0.81 - 13) * 0.41)
+    paint(geo("Visor", q, grid(q, False), carbon, head), dye)
+    for i in [0, 1]:
+        path = glass(np.linspace(0, 1, 92), i)
+        pipe("Lens rim", path, 2.9, carbon, head, 16, 106)
+        pipe(
+            "Laser", path * [1.041, 1, 1.05], 1.1 if i == 0 else 0.56, neon if i == 0 else titanium, head, 12, 106
+        )
+    for j, s in enumerate([-1, 1]):
+        for i, (x, w, r, m) in enumerate(
+            [
+                (58, 14, 27, carbon),
+                (68, 9, 23, titanium),
+                (73, 6, 19, indigo),
+                (77, 5, 15, neon),
+                (79, 5, 12, carbon),
+            ]
+        ):
+            squash("Transducer", (s * x, 47, -1), (w, r, r), m, head)
+        for y in [42, 47, 52]:
+            pipe("Slits", [(s * 83, y, -6), (s * 84, y, 0), (s * 83, y, 6)], 0.85, neon, head)
+        for i in range(2):
+            wing(
+                s,
+                [
+                    (69, 56 - 12 * i, -7),
+                    (82, 66 - 21 * i, -24),
+                    (96 - i * 3, 96 - 27 * i, -38),
+                    (107 - 9 * i, 117 - 33 * i, -57),
+                ],
+                [4, 11 - 3 * i, 7 - 3 * i, 0.09],
+                0.43,
+                indigo,
+                ears[j],
+                ["142253", "2366da", "66f2ff"] if i == 0 else ["9faac8", "e3f0ff", "fbffff"],
+            )
+        pipe(
+            "Helmet rim",
+            [(s * 61, 68, 14), (s * 54, 27, 11), (s * 44, 1, 28), (s * 39, -4, 35)],
+            4.0,
+            titanium,
+            head,
+        )
+        pipe(
+            "Helmet join",
+            [(s * 61, 70, -14), (s * 48, 53, -34), (s * 32, 49, -46), (-s * 0.6, 46, -55)],
+            6.0,
+            carbon,
+            head,
+        )
+    pipe("Mic", [(-69, 38, 9), (-65, 26, 32), (-48, 17, 53), (-30, 14, 57)], 1.3, carbon, head)
+    squash("Mouthpiece", (-30, 14, 58), (8, 3.85, 4), carbon, head, -12)
+
+    def flight(a, t):
+        d = np.abs(a)
+        m = mix(tint("e4f4fc"), tint("254ec1"), step(0.32, 0.37, d) + 0 * t)
+        m = mix(m, tint("0d1e3f"), step(0.12, 0.07, abs(t - 0.66 + 0.24 * np.sin(d * 2))))
+        m = mix(m, tint("3cd8f3"), step(0.042, 0.016, abs(t - 0.66 + 0.24 * np.sin(d * 2))))
+        return mix(m, tint("101b36"), step(0.8, 0.89, t))
+
+    piece = 18
+    flightAt = jacket(carbon, 39, flight)
+    for h0 in [0, 6, 12]:
+        pipe("Vent", [(-16, 51 + h0, -56), (0, 51 + h0, -58), (16, 51 + h0, -56)], 2.1, carbon, head)
+    for w, y, r, m in [(5, -7, 7, carbon), (10, -10, 5, titanium), (14, -10, 1.75, neon)]:
+        trim("Scarf ring", lambda a: tailored(a, y - 9 * np.cos(a), w), r, m, spine, 162)
+    for j, co in enumerate([carbon, neon, indigo]):
+        t = 1 - 0.25 * j
+        squash("Cape Reactor", (0, -32, 65 + j * 2), (11 * t, 11 * t, 4), co, spine)
+
+if look == 20:
+    piece = 20
+    for s in [-1, 1]:
+        arch("Frames", vec(s * 24, 47, 53), 1.34, gold, head, vec(20.4, 0, -s * 5.7), vec(0, 20, -0.5))
+        pipe("Temple", [(s * 44, 48, 47), (s * 54, 49, 30), (s * 56, 48, 0)], 1.09, gold, head)
+    pipe("Bridge", [(-5, 49, 58), (0, 52, 58.2), (5, 49, 58)], 1.25, gold, head)
+if look == 21:
+    # Cut-glass, cobalt racing shades with a continuous swept bridge.
+    piece = 21
+    cyan = swatch("65f4ff", 0.25, 0.12, 0.17)
+
+    def polar(u, v):
+        a = (u * 2 - 1) * 1.17
+        return vec(
+            64 * np.sin(a),
+            57 + 4 * np.sin(a) ** 2 - v * (18 + 5 * np.sin(a * pi) ** 2 - 5 * np.cos(a * 5)),
+            59 * np.cos(a) + 2 - 3 * v,
+        )
+
+    u = np.linspace(0, 1, 120)[None, :]
+    v = np.linspace(0, 1, 38)[:, None]
+    q = polar(u, v)
+    obj = geo("Visor", q, grid(q, False, True), ink, head)
+    dye = mix(tint("0a183e"), tint("174b93"), step(0, 0.97, v) + 0 * u)
+    dye = mix(dye, tint("25b8df"), 0.72 * step(0.72, 1, v) + 0.33 * step(0.06, 0.047, abs(u + v * 0.094 - 0.28)))
+    paint(obj, dye)
+    for x in [0.0, 1.0]:
+        pipe("Rim", polar(x, np.linspace(0, 1, 24)), 1.2, cyan, head)
+        pipe("Rim", polar(u[0], x), 1.2, cyan, head, 14, 93)
+        s = x * 2 - 1
+        pipe("Temple", [polar(x, 0.25), [s * 58, 51, 12], [s * 53, 48, -10]], 2.6, midnight, head)
+if look == 24:
+    piece = 24
+    for j, s in enumerate([-1, 1]):
+        for i in range(4):
+            wing(
+                s,
+                [
+                    (26, -30, -46),
+                    (64, -13 - i * 6, -59),
+                    (96 - i * 4, 8 - i * 12, -52),
+                    (119 - i * 8, 42 - i * 21, -41),
+                ],
+                [3, 13 - i, 11 - i, 0.12],
+                0.53,
+                pearl,
+                ears[j],
+                ["e3b27d", "fff7dd", "fffef7"],
+            )
+        crown_badge([s * 42, -20, -63], 8, gild, ears[j])
+
 scene = C.scene
 scene.render.fps = 24
 scene.frame_start = 1
@@ -1311,22 +1629,9 @@ def flourish(t):
             (s * 8 * lift, 7 * lift + s * 6 * sway, 4 * lift),
         )
         nod(legs[j][0], (0, 0, 0), (-6 * sway, -s * 7 * sway - 7 * lift, 0))
-    if look == 2:
-        for j, side in enumerate([-1, 1]):
-            nod(ears[j], (0, side * (19 * sway + 4 * lift), 0))
-    elif look == 4:
-        for j in [0, 1]:
-            nod(ears[j], (11 * sway, 0, 0))
-    elif look == 5:
-        for j, side in enumerate([-1, 1]):
-            nod(ears[j], (5 * sway, 0, side * 12 * bump(0.27, 0.4, 0.53, t - j * 0.12)))
-    elif look == 7:
-        nod(tail, (0, -12 * sway, 11 * sway))
-        nod(spine, (0, 0, 10 * sway))
-    elif look == 8:
-        nod(head, (-7 * lift, 0, 11 * sway))
-    elif look == 3:
-        nod(hips, (0, 0, 7 * sway), (0, 6 * lift, 0))
+    for j, side in enumerate([-1, 1]):
+        nod(ears[j], (3 * sway, side * (6 * sway + 3 * lift), 0))
+    nod(tail, (0, -12 * sway, 11 * sway))
 
 
 def clip(t, k):
@@ -1543,7 +1848,7 @@ if os.environ.get("EXPORT"):
     import struct, zlib, base64
     from mathutils.bvhtree import BVHTree
 
-    buf = library()
+    buf = library() if slot == 1 else bytearray(b"MCA1")
 
     def collect(o, idx):
         d = o.data
@@ -1577,7 +1882,6 @@ if os.environ.get("EXPORT"):
         quads = np.empty(len(d.polygons) * 4, "i")
         d.polygons.foreach_get("vertices", quads)
         m = int(max(quads[:4])) - 1
-        assert m > 1, o.name
         rows = len(p) // m
         wrap = len(quads) // 4 == (rows - 1) * m
         assert len(p) == m * rows, o.name
@@ -1585,7 +1889,7 @@ if os.environ.get("EXPORT"):
         keep = 0.52
         if o.name.startswith(("Contour", "Lid", "Eye", "Paw", "Calf", "Arm", "Tongue", "Smile")):
             keep = 0.73
-        if o.name.startswith("Knit"):
+        if o.name.startswith(("Knit", "Helm", "Visor", "Band")):
             keep = 1.0
         a = np.unique(np.rint(np.linspace(0, rows - 1, max(4, round(rows * keep)))).astype(int))
         b = np.unique(np.rint(np.linspace(0, m - 1, max(6, round(m * keep)))).astype(int))
@@ -1611,8 +1915,10 @@ if os.environ.get("EXPORT"):
             r = np.arange(len(xy)).reshape(len(a), len(b))
             rim = np.r_[r[0, :-1], r[:-1, -1], r[-1, :0:-1], r[:0:-1, 0]]
             j = np.roll(rim, -1)
-            m = len(xy)
-            f = np.vstack([f, f[:, ::-1] + m, vec(j, rim, rim + m), vec(j, rim + m, j + m)])
+            wallCount = len(xy)
+            f = np.vstack(
+                [f, f[:, ::-1] + wallCount, vec(j, rim, rim + wallCount), vec(j, rim + wallCount, j + wallCount)]
+            )
             xy = np.vstack([xy, xy - 0.27 * ns])
             ns = np.vstack([ns, -ns])
 
@@ -1645,7 +1951,11 @@ if os.environ.get("EXPORT"):
             rgba = np.empty(len(p) * 4, "f")
             d.color_attributes["Pigment"].data.foreach_get("color", rgba)
             g = rgba.reshape(rows, m, 4)[a][:, b, :3]
-            v = np.vstack((g.reshape(-1, 3), g[0].mean(0), g[-1].mean(0)))
+            v = (
+                np.vstack((g.reshape(-1, 3), g[0].mean(0), g[-1].mean(0)))
+                if wrap
+                else np.tile(g.reshape(-1, 3), (2, 1))
+            )
         c = 255 * np.where(v < 0.0031308, 12.92 * v, 1.055 * np.maximum(0, v) ** (1 / 2.4) - 0.055)
         first, second, w = weights(o.name, idx, xy)
         b = np.column_stack([first, second, np.rint(255 * w)])
@@ -1666,7 +1976,7 @@ if os.environ.get("EXPORT"):
 
     parts = []
     for o in list(D.objects):
-        if o.type == "MESH" and o.parent in bones:
+        if o.type == "MESH" and o.parent in bones and o["piece"] == slot:
             parts.append(collect(o, bones.index(o.parent)))
 
     def merge(lst):
@@ -1721,7 +2031,7 @@ if os.environ.get("EXPORT"):
             size += len(part[1])
         if group:
             pack(k, *merge(group))
-    (out / f"suit-{look}.mesh.b64").write_bytes(base64.encodebytes(zlib.compress(buf, 6)))
+    (out / f"part-{slot}.mesh.b64").write_bytes(base64.encodebytes(zlib.compress(buf, 6)))
 
 else:
     armature()
@@ -1842,11 +2152,36 @@ else:
         scene.render.filepath = str(out / (name + ".png"))
         O.render.render(write_still=True)
 
+    # Inventory thumbnails show one piece alone, framed at its own center.
+    objects = [o for o in D.objects if o.type == "MESH" and "piece" in o and o != wall]
+    for o in objects:
+        o.hide_render = o["piece"] != slot
+        o.hide_set(o["piece"] not in {1, slot})
+
+    def item_camera():
+        bounds = np.array(
+            [tuple(o.matrix_world @ Vector(pt)) for o in objects if o["piece"] == slot for pt in o.bound_box]
+        )
+        target = (bounds.max(axis=0) + bounds.min(axis=0)) / 2
+        cam.data.type = "ORTHO"
+        tilt = 0.22 if slot in range(11, 19) else 0.04
+        cam.data.ortho_scale = max(np.ptp(bounds[:, 0]), np.ptp(bounds[:, 2]) + tilt * np.ptp(bounds[:, 1])) * 1.18
+        cam.location = Vector(target) + Vector([0, -7, 7 * tilt])
+        cam.rotation_euler = (Vector(target) - cam.location).to_track_quat("-Z", "Y").to_euler()
+        wall.visible_camera = False
+        scene.render.film_transparent = True
+
     camera(0, 0, False)
     if os.environ.get("SAVE"):
-        O.wm.save_as_mainfile(filepath=str(out / f"Look-{look}.blend"), compress=True)
+        O.wm.save_as_mainfile(filepath=str(out / f"Part-{slot}.blend"), compress=True)
     for shot in sys.argv[1:]:
         a, t, c, *f = map(int, shot.split("_"))
         scene.frame_set(f[0] if f else 1)
-        camera(a, t, c)
-        snap(f"look-{look}-{shot}")
+        if c == 3:
+            item_camera()
+        else:
+            for obj in objects:
+                obj.hide_render = obj["piece"] not in {1, slot}
+            scene.render.film_transparent = False
+            camera(a, t, c)
+        snap(f"item-{slot}-{shot}")

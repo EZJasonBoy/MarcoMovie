@@ -17,7 +17,7 @@ def encode(data):
 
 
 def issue(seed_path, days=0):
-    """Create a transferable signed voucher. Each device may claim one extra Buddy."""
+    """Create a transferable signed voucher. Each device may unlock one additional item."""
     if not 0 <= days <= 3650:
         raise ValueError("有效期为 0 到 3650 天")
     seed, pub = lab.read_ed25519_seed(seed_path)
@@ -29,7 +29,7 @@ def issue(seed_path, days=0):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="签发可直接输入的 MarcoBuddy 兑换码。每台设备限额外领取一只，离线码不限制跨设备使用。")
+    parser = argparse.ArgumentParser(description="签发可直接输入的 MarcoBuddy 兑换码。每台设备限额外领取一件单品，离线码不限制跨设备使用。")
     parser.add_argument("--seed", type=Path, required=True, help="已有 AI 实验室签发密钥的本地路径")
     parser.add_argument("--days", type=int, default=0, help="兑换有效天数，默认不限时")
     options = parser.parse_args()

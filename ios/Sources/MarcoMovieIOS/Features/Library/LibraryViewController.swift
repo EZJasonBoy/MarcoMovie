@@ -335,7 +335,7 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
 
         avatarImageView.translatesAutoresizingMaskIntoConstraints = false
         avatarImageView.contentMode = .scaleAspectFill
-        avatarImageView.layer.cornerRadius = 30
+        avatarImageView.layer.cornerRadius = 12
         avatarImageView.layer.cornerCurve = .continuous
         avatarImageView.clipsToBounds = true
         ringView.addSubview(avatarImageView)
@@ -386,11 +386,18 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
     func configure(presetId: String, selected: Bool, active: Bool, locked: Bool) {
         isAccessibilityElement = true
         accessibilityTraits = selected ? [.button, .selected] : [.button]
-        accessibilityLabel = MineAvatarArtworkRenderer.displayName(for: presetId)
+        let item = BuddyItem.item(presetId)
+        accessibilityLabel = item?.name ?? "不穿戴"
         accessibilityValue = locked ? "未解锁，可预览" : (active ? "当前装扮" : "可选择")
         accessibilityIdentifier = "marco.mine.avatar_preset.\(presetId)"
-        avatarImageView.image = MineAvatarArtworkRenderer.presetImage(for: presetId, pointSize: 60)
-        nameLabel.text = MineAvatarArtworkRenderer.displayName(for: presetId)
+        avatarImageView.contentMode = item == nil ? .center : .scaleAspectFit
+        if let item {
+            avatarImageView.image = UIImage(named: "buddy_item_\(item.slot)")
+        } else {
+            avatarImageView.image = UIImage(systemName: "nosign", withConfiguration: UIImage.SymbolConfiguration(pointSize: 23))
+            avatarImageView.tintColor = .secondaryLabel
+        }
+        nameLabel.text = accessibilityLabel
         ringView.layer.borderColor = selected
             ? MarcoColors.accentTint.cgColor
             : MarcoColors.hairlineBorder.resolvedColor(with: traitCollection).cgColor
@@ -398,31 +405,41 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
         checkBadge.isHidden = !active && !locked
         checkBadge.image = UIImage(systemName: locked ? "lock.circle.fill" : "checkmark.circle.fill")
         checkBadge.tintColor = locked ? .secondaryLabel : MarcoColors.accentTint
-        avatarImageView.alpha = locked ? 0.58 : 1
+        avatarImageView.alpha = locked ? 0.78 : 1
         nameLabel.textColor = selected ? MarcoColors.accentTint : MarcoColors.primaryText
         nameLabel.font = UIFont.systemFont(ofSize: 11.5, weight: selected ? .bold : .medium)
     }
 }
 
 private final class PresetAvatarPickerViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
-    private let presets = MascotProgress.wardrobeIDs
+    private let categories = UISegmentedControl(items: BuddyItem.Category.allCases.map(\.rawValue))
+    private var category: BuddyItem.Category { BuddyItem.Category.allCases[categories.selectedSegmentIndex] }
+    private var presets: [String] {
+        [MascotProgress.plainID] + BuddyItem.all.filter { $0.category == category }.map(\.id)
+    }
+    private var draft: [String]
+    private var previewID: String {
+        draft.first { BuddyItem.item($0)?.category == category } ?? MascotProgress.plainID
+    }
+    private var beforeVoucher: (items: [String], category: Int)?
+    private var gridHeight: NSLayoutConstraint!
+    private let reset = UIButton(type: .system)
     private var progress: MascotProgress
     var redeem: ((String, String) throws -> MascotProgress)?
     var replay: (() -> Void)?
     private var pendingVoucher: String?
     private let rewatch = UIButton(type: .system)
     private let privateSpace: Bool
-    private let onSelect: (String) -> Bool
-    private var previewID: String
+    private let onSelect: ([String]) -> Bool
     private let model = MarcoMascotView(frame: .zero)
     private let name = UILabel()
     private let detail = UILabel()
     private let totals = UILabel()
-    private let choose = MarcoPrimaryButton(title: "穿上装扮")
+    private let choose = MarcoPrimaryButton(title: "保存搭配")
     private var collectionView: UICollectionView!
 
-    init(initial: String, progress: MascotProgress, privateSpace: Bool, onSelect: @escaping (String) -> Bool) {
-        previewID = initial
+    init(progress: MascotProgress, privateSpace: Bool, onSelect: @escaping ([String]) -> Bool) {
+        draft = progress.equipped
         self.progress = progress
         self.privateSpace = privateSpace
         self.onSelect = onSelect
@@ -437,7 +454,10 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         navigationItem.title = MarcoBuddyWordmark.name
         navigationItem.titleView = MarcoBuddyWordmark.navigationTitle()
         model.keepsFirstFrame = true
-        if !privateSpace, progress.bonus == nil, presets.contains(where: { !progress.canChoose($0) }) {
+        categories.selectedSegmentIndex = 0
+        categories.accessibilityIdentifier = "marco.buddy.categories"
+        categories.addTarget(self, action: #selector(categoryChanged), for: .valueChanged)
+        if !privateSpace, progress.bonus == nil, BuddyItem.all.contains(where: { !progress.canChoose($0.id) }) {
             let item = UIBarButtonItem(title: "兑换", style: .plain, target: self, action: #selector(redeemTapped))
             item.accessibilityIdentifier = "marco.buddy.redeem"
             navigationItem.rightBarButtonItem = item
@@ -456,6 +476,8 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .clear
         collectionView.isScrollEnabled = false
+        collectionView.accessibilityIdentifier = "marco.buddy.inventory"
+        gridHeight = collectionView.heightAnchor.constraint(equalToConstant: 0)
         collectionView.delegate = self
         collectionView.dataSource = self
         collectionView.register(PresetAvatarPickerCell.self, forCellWithReuseIdentifier: PresetAvatarPickerCell.reuseIdentifier)
@@ -488,10 +510,16 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         inspect.accessibilityIdentifier = "marco.buddy.inspect"
         inspect.accessibilityLabel = "全角度查看当前装扮"
         inspect.addTarget(self, action: #selector(inspectTapped), for: .touchUpInside)
-        let tools = UIStackView(arrangedSubviews: [inspect, rewatch])
-        tools.spacing = 24
+        reset.setTitle("恢复素身", for: .normal)
+        reset.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        reset.titleLabel?.adjustsFontForContentSizeCategory = true
+        reset.accessibilityIdentifier = "marco.buddy.reset"
+        reset.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+        let tools = UIStackView(arrangedSubviews: [inspect, reset, rewatch])
+        tools.spacing = 8
+        tools.distribution = .equalSpacing
         tools.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
-        let stack = UIStackView(arrangedSubviews: [model, name, detail, collectionView, totals, choose, tools])
+        let stack = UIStackView(arrangedSubviews: [model, name, detail, tools, categories, collectionView, totals, choose])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .vertical
         stack.alignment = .center
@@ -512,9 +540,13 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
             stack.widthAnchor.constraint(equalTo: frame.widthAnchor, constant: -24),
             model.widthAnchor.constraint(equalToConstant: 236),
-            model.heightAnchor.constraint(equalToConstant: 242),
+            model.heightAnchor.constraint(equalToConstant: 202),
             collectionView.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            collectionView.heightAnchor.constraint(equalToConstant: 200),
+            gridHeight,
+            categories.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
+            tools.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
+            name.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            reset.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             detail.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
             totals.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
             inspect.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -524,44 +556,61 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         refreshPreview()
     }
 
+    @objc private func categoryChanged() {
+        if pendingVoucher != nil { draft = progress.equipped }
+        refreshPreview()
+    }
+
+    @objc private func resetTapped() {
+        guard pendingVoucher == nil else { return }
+        draft.removeAll()
+        refreshPreview()
+        MarcoHaptics.selection()
+    }
+
     private func refreshPreview() {
-        let selected = previewID == progress.selected
-        let unlocked = progress.canChoose(previewID)
-        name.text = UserProfile.presetAvatarDisplayName(for: previewID)
-        model.configure(index: (UserProfile.presetAvatarIds.firstIndex(of: previewID) ?? 0) + 1)
+        let piece = BuddyItem.item(previewID)
+        let locked = draft.filter { !progress.canChoose($0) }.compactMap { BuddyItem.item($0) }
+        let changed = Set(draft) != Set(progress.equipped)
+        model.configure(items: draft)
+        name.text = piece?.name ?? (draft.isEmpty ? "素身小幽灵" : "未穿戴\(category.rawValue)")
         let minutes = progress.milliseconds / 60_000
         totals.text = privateSpace ? "隐私空间的播放不计入解锁进度" :
             "已观看 \(minutes / 60) 小时 \(minutes % 60) 分钟"
-        if !unlocked, let hours = progress.hoursRequired(for: previewID) {
-            let remaining = hours * 60 - minutes
-            detail.text = privateSpace ? "在普通空间累计观看 \(hours) 小时解锁" :
-                "累计 \(hours) 小时解锁 · 还差 \(remaining / 60) 小时 \(remaining % 60) 分钟"
-        } else {
-            if previewID == MascotProgress.plainID {
-                detail.text = "小幽灵的初始模样 · 累计观影解锁装扮"
+        if let voucherItem = locked.first, pendingVoucher != nil {
+            detail.text = "确认后将兑换并穿戴这一件单品"
+            choose.setContent(title: "兑换「\(voucherItem.name)」", symbolName: "gift.fill")
+            choose.isEnabled = true
+        } else if pendingVoucher != nil {
+            detail.text = "兑换码有效，可跨分类选择一件未解锁单品"
+            choose.setContent(title: "请选择带锁的单品", symbolName: "gift.fill")
+            choose.isEnabled = false
+        } else if !locked.isEmpty {
+            if let piece, !progress.canChoose(piece.id) {
+                let remaining = max(0, piece.hours * 60 - minutes)
+                detail.text = privateSpace ? "在普通空间累计观看 \(piece.hours) 小时解锁" :
+                    "累计 \(piece.hours) 小时解锁 · 还差 \(remaining / 60) 小时 \(remaining % 60) 分钟"
             } else {
-                detail.text = selected ? "正在穿戴" : "已解锁，可随时换回"
+                detail.text = "试穿中 · " + locked.map(\.name).joined(separator: "、")
             }
-        }
-        if pendingVoucher != nil {
-            detail.text = "兑换码有效，选择一套未解锁的装扮"
-            choose.setContent(title: unlocked ? "请选择带锁的装扮" : "兑换「\(name.text ?? "")」", symbolName: "gift.fill")
-            choose.isEnabled = !unlocked
+            choose.setContent(title: "有 \(locked.count) 件尚未解锁", symbolName: "lock.fill")
+            choose.isEnabled = false
         } else {
-            let action = previewID == MascotProgress.plainID ? "换回素身" : "穿上装扮"
-            choose.setContent(title: selected ? "当前装扮" : (unlocked ? action : "尚未解锁"),
-                              symbolName: selected ? "checkmark" : (unlocked ? "tshirt" : "lock.fill"))
-            choose.isEnabled = !selected && unlocked
+            detail.text = draft.isEmpty ? "累计观影解锁单品，可自由试穿" :
+                draft.compactMap { BuddyItem.item($0)?.name }.joined(separator: " · ")
+            choose.setContent(title: changed ? "保存搭配" : "当前搭配", symbolName: "checkmark")
+            choose.isEnabled = changed
         }
+        reset.isEnabled = !draft.isEmpty && pendingVoucher == nil
         rewatch.isEnabled = pendingVoucher == nil
+        gridHeight.constant = CGFloat((presets.count + 3) / 4) * 100
         collectionView.reloadData()
     }
 
     @objc private func closeTapped() { dismiss(animated: true) }
 
     @objc private func inspectTapped() {
-        guard let slot = UserProfile.presetAvatarIds.firstIndex(of: previewID) else { return }
-        let viewer = UINavigationController(rootViewController: BuddyOrbitViewController(slot: slot + 1))
+        let viewer = UINavigationController(rootViewController: BuddyOrbitViewController(items: draft))
         viewer.modalPresentationStyle = .fullScreen
         present(viewer, animated: true)
     }
@@ -576,11 +625,16 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         guard !privateSpace, progress.bonus == nil else { return }
         if pendingVoucher != nil {
             pendingVoucher = nil
+            if let beforeVoucher {
+                draft = beforeVoucher.items
+                categories.selectedSegmentIndex = beforeVoucher.category
+                self.beforeVoucher = nil
+            }
             navigationItem.rightBarButtonItem?.title = "兑换"
             refreshPreview()
             return
         }
-        let alert = UIAlertController(title: "输入兑换码", message: "验证后可自选一套未解锁的装扮，每台设备限一次。", preferredStyle: .alert)
+        let alert = UIAlertController(title: "输入兑换码", message: "验证后可自选一件未解锁单品，每台设备限一次。", preferredStyle: .alert)
         alert.addTextField { field in
             field.placeholder = "输入或粘贴兑换码"
             field.accessibilityIdentifier = "marco.buddy.voucher"
@@ -595,10 +649,13 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             guard let self, let code = alert?.textFields?.first?.text else { return }
             do {
                 try DevicePasses.shared.validateBuddy(code)
-                if self.progress.canChoose(self.previewID) {
-                    guard let first = self.presets.first(where: { !self.progress.canChoose($0) }) else { return }
-                    self.previewID = first
-                }
+                let current = BuddyItem.item(self.previewID)
+                let firstLocked = BuddyItem.all.first { !self.progress.canChoose($0.id) }
+                guard let item = self.progress.canChoose(self.previewID) ? firstLocked : current,
+                      let section = BuddyItem.Category.allCases.firstIndex(of: item.category) else { return }
+                self.beforeVoucher = (self.draft, self.categories.selectedSegmentIndex)
+                self.categories.selectedSegmentIndex = section
+                self.draft = BuddyItem.replacing(item.category, in: self.progress.equipped, with: item.id)
                 self.pendingVoucher = code
                 self.navigationItem.rightBarButtonItem?.title = "取消"
                 self.refreshPreview()
@@ -613,14 +670,17 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     private func confirmRedemption(_ code: String) {
         let id = previewID
         guard !privateSpace, progress.bonus == nil, !progress.canChoose(id) else { return }
-        let title = "兑换「\(UserProfile.presetAvatarDisplayName(for: id))」？"
-        let alert = UIAlertController(title: title, message: "确认后将使用本机唯一的额外名额，兑换后无法改选其他装扮。", preferredStyle: .alert)
+        guard let item = BuddyItem.item(id) else { return }
+        let title = "兑换「\(item.name)」？"
+        let alert = UIAlertController(title: title, message: "确认后将使用本机唯一的额外名额，兑换后无法改选其他单品。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "再看看", style: .cancel))
         alert.addAction(UIAlertAction(title: "确认兑换", style: .default) { [weak self] _ in
             guard let self, let redeem = self.redeem else { return }
             do {
                 self.progress = try redeem(code, id)
                 self.pendingVoucher = nil
+                self.beforeVoucher = nil
+                self.draft = self.progress.equipped
                 self.navigationItem.rightBarButtonItem = nil
                 self.refreshPreview()
                 self.model.react()
@@ -638,8 +698,9 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
 
     @objc private func confirmChoice() {
         if let pendingVoucher { confirmRedemption(pendingVoucher); return }
-        guard progress.canChoose(previewID), previewID != progress.selected else { return }
-        if onSelect(previewID) { MarcoHaptics.success() }
+        guard draft.allSatisfy({ progress.canChoose($0) }), Set(draft) != Set(progress.equipped) else { return }
+        guard onSelect(draft) else { return }
+        MarcoHaptics.success()
         dismiss(animated: true)
     }
 
@@ -648,13 +709,16 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: PresetAvatarPickerCell.reuseIdentifier, for: indexPath) as! PresetAvatarPickerCell
         let id = presets[indexPath.item]
-        cell.configure(presetId: id, selected: previewID == id, active: progress.selected == id, locked: !progress.canChoose(id))
+        cell.configure(presetId: id, selected: previewID == id, active: progress.equipped.contains(id), locked: !progress.canChoose(id))
         return cell
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         MarcoHaptics.selection()
-        previewID = presets[indexPath.item]
+        guard presets.indices.contains(indexPath.item) else { return }
+        let id = presets[indexPath.item]
+        let base = pendingVoucher == nil ? draft : progress.equipped
+        draft = BuddyItem.replacing(category, in: base, with: id == MascotProgress.plainID ? nil : id)
         refreshPreview()
         model.react()
     }
@@ -3711,8 +3775,8 @@ private final class MineCompanionCell: UITableViewCell {
         photo: UIImage?
     ) {
         unopened = progress.selected == nil
-        let index = progress.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }
-        companion.configure(index: index.map { $0 + 1 } ?? 0)
+        if unopened { companion.configure(index: 0) }
+        else { companion.configure(items: progress.equipped) }
         picker.setContent(title: MarcoBuddyWordmark.name, symbolName: unopened ? "gift.fill" : "tshirt.fill")
         picker.accessibilityLabel = unopened ? "领取 MarcoBuddy" : "打开 MarcoBuddy 衣橱"
         photoView.image = photo
@@ -5592,15 +5656,14 @@ public final class LibraryViewController: UIViewController,
 
     private func presentPresetAvatarPicker() {
         let progress = store.storage.mascotProgress(config: store.config)
-        guard let selected = progress.selected else { return }
+        guard progress.selected != nil else { return }
         let privateSpace = store.isPrivacySpaceUnlocked
         let picker = PresetAvatarPickerViewController(
-            initial: selected,
             progress: progress,
             privateSpace: privateSpace
-        ) { [weak self] id in
+        ) { [weak self] items in
             guard let self, self.store.isPrivacySpaceUnlocked == privateSpace,
-                  self.store.storage.chooseMascot(id, config: self.store.config, inPrivateSpace: privateSpace)
+                  self.store.storage.equipBuddy(items, config: self.store.config, inPrivateSpace: privateSpace)
             else { return false }
             self.refreshProfileCardGreetingSilently()
             return true

@@ -7,8 +7,10 @@ import XCTest
 final class MascotProgressTests: XCTestCase {
     func testPlainGhostAndFixedWardrobeMilestones() throws {
         let ids = MascotProgress.wardrobeIDs
-        XCTAssertEqual(Set(ids), Set(UserProfile.presetAvatarIds))
-        XCTAssertEqual(ids.count, 8)
+        XCTAssertTrue(Set(UserProfile.presetAvatarIds).isSubset(of: Set(ids)))
+        XCTAssertEqual(Set(ids).count, 24)
+        XCTAssertEqual(BuddyItem.all.map(\.slot).sorted(), Array(2...24))
+        XCTAssertEqual(Set(BuddyItem.all.map(\.hours)), Set([10, 50, 100, 200, 300, 500, 888]))
         XCTAssertEqual(ids[1], "avatar_punk_6")
         var fresh = MascotProgress()
         XCTAssertNil(fresh.selected)
@@ -17,10 +19,12 @@ final class MascotProgressTests: XCTestCase {
         XCTAssertEqual(fresh.drawStarter(), ids[0])
         XCTAssertEqual(ids.filter { fresh.canChoose($0) }, [ids[0]])
         XCTAssertNil(fresh.hoursRequired(for: ids[0]))
-        for (offset, hours) in [10, 50, 100, 200, 300, 500, 888].enumerated() {
+        XCTAssertTrue(fresh.equipped.isEmpty)
+        for item in BuddyItem.all {
+            let hours = item.hours
             var state = MascotProgress(milliseconds: hours * 3_600_000 - 1)
             XCTAssertEqual(state.drawStarter(), ids[0])
-            let id = ids[offset + 1]
+            let id = item.id
             XCTAssertEqual(state.hoursRequired(for: id), hours)
             XCTAssertFalse(state.choose(id))
             state.record(milliseconds: 1)
@@ -30,13 +34,42 @@ final class MascotProgressTests: XCTestCase {
             let saved = try JSONEncoder().encode(state)
             let restored = try JSONDecoder().decode(MascotProgress.self, from: saved)
             XCTAssertEqual(restored, state)
-            XCTAssertEqual(ids.filter { restored.canChoose($0) }, Array(ids.prefix(offset + 2)))
+            XCTAssertEqual(ids.filter { restored.canChoose($0) }, [ids[0]] + BuddyItem.all.filter { $0.hours <= hours }.map(\.id))
             XCTAssertTrue(state.choose(ids[0]))
             let privateState = restored.snapshot(privateChoice: state)
             XCTAssertEqual(privateState.milliseconds, 0)
             XCTAssertEqual(privateState.selected, ids[0])
             XCTAssertTrue(privateState.canChoose(id))
         }
+    }
+
+    func testIndependentItemsPersistAndOnlyChangeTheirOwnCategory() throws {
+        var state = MascotProgress(milliseconds: 500 * 3_600_000)
+        _ = state.drawStarter()
+        let mix = ["avatar_punk_6", "buddy_piece_19", "buddy_piece_17", "buddy_piece_22"]
+        XCTAssertTrue(state.equip(mix))
+        XCTAssertFalse(state.equip(mix + ["avatar_punk_5"]))
+        XCTAssertFalse(state.equip(["avatar_punk_6", "avatar_punk_5"]))
+        XCTAssertFalse(state.equip(["buddy_piece_17", "buddy_piece_17"]))
+        XCTAssertFalse(state.equip(["buddy_piece_24", "unknown"]))
+        XCTAssertFalse(state.equip(["avatar_punk_8", "buddy_piece_17"]))
+        XCTAssertFalse(state.equip([MascotProgress.plainID]))
+        XCTAssertEqual(state.equipped, mix)
+        var reloaded = try JSONDecoder().decode(MascotProgress.self, from: JSONEncoder().encode(state))
+        reloaded.restore(.init(starter: MascotProgress.plainID, bonus: nil))
+        XCTAssertEqual(reloaded.snapshot().equipped, mix)
+        XCTAssertTrue(reloaded.choose("buddy_piece_10"))
+        XCTAssertEqual(reloaded.equipped, Array(mix.dropFirst()) + ["buddy_piece_10"])
+        let withoutGlasses = BuddyItem.replacing(.eyes, in: reloaded.equipped, with: nil)
+        XCTAssertTrue(reloaded.equip(withoutGlasses))
+        XCTAssertEqual(reloaded.equipped, ["buddy_piece_17", "buddy_piece_22", "buddy_piece_10"])
+        try reloaded.grant("buddy_piece_16")
+        XCTAssertEqual(reloaded.equipped, ["buddy_piece_22", "buddy_piece_10", "buddy_piece_16"])
+        XCTAssertThrowsError(try reloaded.grant("avatar_punk_8"))
+        XCTAssertTrue(reloaded.equip([]))
+        XCTAssertTrue(reloaded.equipped.isEmpty)
+        XCTAssertEqual(reloaded.selected, MascotProgress.plainID)
+        XCTAssertTrue(reloaded.canChoose("buddy_piece_16"))
     }
 
     func testMigrationPreservesPreviouslyEarnedOutfitsOnlyOnce() throws {

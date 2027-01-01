@@ -93,6 +93,7 @@ final class MarcoMascotView: UIView {
     var onOpen: (() -> Void)?
     private(set) var isOpening = false
     var displayedIndex: Int? { rig?.index }
+    var displayedItems: Set<Int> { rig?.loadedItems ?? [] }
 
     enum Motion {
         case breathe, greet, hop, signature, settle, open, arrive, blink, wake, walk
@@ -206,16 +207,31 @@ final class MarcoMascotView: UIView {
         else { scheduleIdle(); stage.setNeedsDisplay(); setNeedsLayout() }
     }
 
+    func configure(items: [String]) {
+        let pieces = items.compactMap { BuddyItem.item($0) }
+        configure(index: pieces.last?.slot ?? 1, slots: Set(pieces.map(\.slot)))
+    }
+
     func configure(index: Int) {
-        guard (0...8).contains(index), rig?.index != index, !isOpening else { return }
+        configure(index: index, slots: index > 1 ? [index] : [])
+    }
+
+    private func configure(index: Int, slots: Set<Int>) {
+        guard !isOpening, index >= 0, rig?.index != index || rig?.loadedItems != slots else { return }
         stopMotion()
         cover.image = nil
-        rig?.root.removeFromParentNode()
-        let model = CompanionRig(index: index)
-        turntable.addChildNode(model.root)
-        rig = model
-        accessibilityLabel = index == 0 ? "MarcoBuddy 礼盒" :
-            UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1])
+        if let rig, index > 0, rig.index > 0 {
+            // Keep the face, body, camera and skeleton alive while changing a single layer.
+            rig.dress(index: index, slots: slots)
+        } else {
+            let model = CompanionRig(index: index)
+            if index > 0 { model.dress(index: index, slots: slots) }
+            rig?.root.removeFromParentNode()
+            turntable.addChildNode(model.root)
+            rig = model
+        }
+        accessibilityLabel = index == 0 ? "MarcoBuddy 礼盒" : (slots.isEmpty ? "素身" :
+            BuddyItem.all.filter { slots.contains($0.slot) }.map(\.name).joined(separator: "、"))
         accessibilityHint = index == 0 ? "轻点两下，迎接小幽灵" : "轻点两下和小幽灵互动"
         setNeedsLayout()
         stage.setNeedsDisplay()
@@ -549,7 +565,31 @@ final class MarcoMascotView: UIView {
 
 @MainActor
 private final class CompanionRig {
-    let index: Int
+    private(set) var index: Int
+    private let skeleton = SCNNode()
+    private var layers: [Int: [SCNNode]] = [:]
+    var loadedItems: Set<Int> { Set(layers.keys) }
+
+    func dress(index: Int, slots: Set<Int>) {
+        guard hasFace else { return }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        defer { SCNTransaction.commit() }
+        for id in loadedItems.subtracting(slots) {
+            layers.removeValue(forKey: id)?.forEach { $0.removeFromParentNode() }
+        }
+        for id in slots.subtracting(loadedItems).sorted() {
+            guard let data = NSDataAsset(name: "marco_companion_\(id)")?.data,
+                  data.starts(with: "MCA2".utf8) else {
+                assertionFailure("Missing wardrobe component")
+                continue
+            }
+            let start = root.childNodes.count
+            load(data, from: 4, joints: [], skeleton: skeleton)
+            layers[id] = Array(root.childNodes.dropFirst(start))
+        }
+        self.index = index
+    }
     let root = SCNNode()
     private let head = SCNNode(), left = SCNNode(), right = SCNNode()
     private let lids = SCNNode(), sparks = SCNNode()
@@ -566,12 +606,11 @@ private final class CompanionRig {
 
     init(index: Int) {
         self.index = index
-        dynamics = BuddyDynamics(index: index)
-        guard let data = NSDataAsset(name: "marco_companion_\(index)")?.data else {
+        dynamics = BuddyDynamics(index: 6)
+        guard let data = NSDataAsset(name: "marco_companion_\(index == 0 ? 0 : 1)")?.data else {
             assertionFailure("Missing bundled companion mesh")
             return
         }
-        let skeleton = SCNNode()
         root.addChildNode(skeleton)
         if index == 0 {
             guard data.starts(with: "MCM3".utf8) else { return }
@@ -599,7 +638,7 @@ private final class CompanionRig {
                 restCenter = motionData[2].z
                 floorDepth = CGFloat(restCenter - motionData[2].w)
                 let pivots = motionData[3..<firstFrame].map { SIMD3<Float>($0.x, $0.y, $0.z) }
-                dynamics = BuddyDynamics(index: index, bindPivots: pivots)
+                dynamics = BuddyDynamics(index: 6, bindPivots: pivots)
             }
             for _ in 0..<boneCount {
                 // Bone matrices already include the complete parent chain,
@@ -974,10 +1013,10 @@ private final class CompanionRig {
 final class BuddyOrbitViewController: UIViewController {
     private let model = MarcoMascotView(frame: .zero)
     private let directions = UISegmentedControl(items: MarcoMascotView.Viewpoint.allCases.map { $0.label })
-    private let slot: Int
+    private let items: [String]
 
-    init(slot: Int) {
-        self.slot = slot
+    init(items: [String]) {
+        self.items = items
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -990,7 +1029,7 @@ final class BuddyOrbitViewController: UIViewController {
         navigationItem.titleView = MarcoBuddyWordmark.navigationTitle()
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
         model.inspecting = true
-        model.configure(index: slot)
+        model.configure(items: items)
         model.accessibilityIdentifier = "marco.buddy.orbit.model"
         model.onManualOrbit = { [weak self] in self?.directions.selectedSegmentIndex = UISegmentedControl.noSegment }
         directions.accessibilityIdentifier = "marco.buddy.orbit.views"
