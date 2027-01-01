@@ -11304,13 +11304,25 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             return NetdiskPollResult(state: .confirmed, message: "", credential: credential)
         })
         _ = await mountInWindow(nav, window: window, scene: scene, isPad: isPad, wantLandscape: landscape)
-        let row = IndexPath(row: 1, section: 1)
-        update.tableView.scrollToRow(at: row, at: .middle, animated: false)
+        let row = IndexPath(row: 0, section: 0)
+        XCTAssertEqual(update.tableView.numberOfSections, 2)
+        XCTAssertEqual(update.tableView.numberOfRows(inSection: 0), 1)
+        update.tableView.scrollToRow(at: row, at: .top, animated: false)
         window.layoutIfNeeded()
-        let cell = update.tableView(update.tableView, cellForRowAt: row)
-        XCTAssertEqual(cell.textLabel?.text, "夸克网盘极速更新")
-        XCTAssertTrue(cell.detailTextLabel?.text?.contains("未登录") == true)
-        update.tableView(update.tableView, didSelectRowAt: row)
+        func control(_ name: String) throws -> UIButton {
+            let cell = try XCTUnwrap(update.tableView.cellForRow(at: row))
+            return try XCTUnwrap(findView(accessibilityIdentifier: name, in: cell) as? UIButton, name)
+        }
+        let drive = try control("marco.update.drive")
+        XCTAssertEqual(drive.accessibilityLabel, "夸克网盘极速更新")
+        XCTAssertTrue(drive.accessibilityValue?.contains("未登录") == true)
+        XCTAssertFalse(drive.isHidden)
+        XCTAssertFalse(try control("marco.update.sponsor").isHidden)
+        XCTAssertEqual(try control("marco.update.more").menu?.children.count, 2)
+        XCTAssertTrue(try control("marco.settings.software_update.trollstore").isHidden)
+        XCTAssertTrue(try control("marco.settings.software_update.esign_share").isHidden)
+        try await captureWindow(window, filename: "\(prefix)_ota_sources.png", settleSeconds: 0.15)
+        drive.sendActions(for: .touchUpInside)
         func waitUntil(_ ready: () -> Bool) async throws {
             let limit = Date().addingTimeInterval(9)
             while !ready() && Date() < limit { try await Task.sleep(nanoseconds: 50_000_000) }
@@ -11331,14 +11343,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         try await waitUntil { nav.presentedViewController == nil && storage.netdiskCredential(for: "quark") == credential }
         XCTAssertTrue(nav.topViewController === update)
         XCTAssertEqual(nav.viewControllers.count, 1)
-        let confirmed = update.tableView(update.tableView, cellForRowAt: row)
-        XCTAssertEqual(confirmed.detailTextLabel?.text, "夸克已登录")
-        update.tableView(update.tableView, didSelectRowAt: row)
+        await settle(seconds: 0.25)
+        window.layoutIfNeeded()
+        let confirmed = try control("marco.update.drive")
+        XCTAssertEqual(confirmed.accessibilityValue, "夸克已登录")
+        confirmed.sendActions(for: .touchUpInside)
         try await waitUntil { nav.presentedViewController is UIAlertController && nav.presentedViewController?.isBeingPresented == false }
         let menu = try XCTUnwrap(nav.presentedViewController as? UIAlertController)
         XCTAssertTrue(menu.actions.contains { $0.title == "使用夸克下载到本机" })
         XCTAssertFalse(menu.actions.contains { $0.title?.contains("百度") == true })
         menu.dismiss(animated: false)
+        await settle(seconds: 0.25)
+        let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".ipa")
+        try Data("installer UI fixture".utf8).write(to: local)
+        defer { try? FileManager.default.removeItem(at: local) }
+        update.showVerifiedPackageForTesting(local)
+        window.layoutIfNeeded()
+        XCTAssertTrue(try control("marco.update.sponsor").isHidden)
+        XCTAssertTrue(try control("marco.update.drive").isHidden)
+        XCTAssertFalse(try control("marco.settings.software_update.trollstore").isHidden)
+        XCTAssertFalse(try control("marco.settings.software_update.esign_share").isHidden)
+        try await captureWindow(window, filename: "\(prefix)_ota_install.png", settleSeconds: 0.15)
     }
 
     func testSim35_FavoritesHistoryHubGeometryMineRowSyncViewingReportChartAndSwift6Isolation() async throws {

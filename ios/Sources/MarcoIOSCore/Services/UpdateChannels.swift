@@ -14,6 +14,7 @@ public struct UpdateChannels: Codable, Hashable, Sendable {
     let githubUrl: URL?
     let panShares: [Share]
 
+    public var offersSponsor: Bool { sponsorUrl != nil }
     public var providers: [String] {
         panShares.contains { $0.provider == "baidu" } ? ["quark", "baidu"] : ["quark"]
     }
