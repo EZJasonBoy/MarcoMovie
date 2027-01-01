@@ -11265,6 +11265,77 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         }
     }
 
+    func testSim34b_UpdateDriveLogsInWithoutOpeningWallet() async throws {
+        let (prefix, isPad, landscape) = simEnvironment()
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let root = window.rootViewController
+        let store = AppStateStore.shared
+        let storage = store.storage
+        let old = storage.netdiskCredential(for: "quark")
+        let previousMode = store.isSimulatorDemoMode
+        store.isSimulatorDemoMode = true
+        defer {
+            if old.isEmpty { try? storage.removeNetdiskCredential(for: "quark") }
+            else { try? storage.setNetdiskCredential(old, for: "quark") }
+            store.isSimulatorDemoMode = previousMode
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+        }
+        try storage.removeNetdiskCredential(for: "quark")
+        let update = AboutAndUpdateSettingsViewController(store: store)
+        let nav = UINavigationController(rootViewController: update)
+        let file = "MarcoMovie-1.2.3-ios-unsigned.ipa"
+        let dummy = try XCTUnwrap(URL(string: "demo://fixture/" + file))
+        var release = AppUpdateRelease(version: "1.2.3", downloadUrl: dummy.absoluteString)
+        release.channels = UpdateChannels(size: 100, file: file, sponsorUrl: nil, githubUrl: nil,
+            panShares: [.init(provider: "quark", shareUrl: dummy, passcode: "", entry: file)])
+        update.loadViewIfNeeded()
+        update.injectFetchedReleaseForTesting(release)
+        let credential = "__pus=fixture_session_01234567890123"
+        update.updateLoginClient = .init(start: { key in
+            XCTAssertEqual(key, "quark")
+            return NetdiskQrSession(driveKey: key, token: "fixture", qrUrl: "demo://fixture/qr")
+        }, poll: { session in
+            XCTAssertEqual(session.driveKey, "quark")
+            return NetdiskPollResult(state: .confirmed, message: "", credential: credential)
+        })
+        _ = await mountInWindow(nav, window: window, scene: scene, isPad: isPad, wantLandscape: landscape)
+        let row = IndexPath(row: 1, section: 1)
+        update.tableView.scrollToRow(at: row, at: .middle, animated: false)
+        window.layoutIfNeeded()
+        let cell = update.tableView(update.tableView, cellForRowAt: row)
+        XCTAssertEqual(cell.textLabel?.text, "夸克网盘极速更新")
+        XCTAssertTrue(cell.detailTextLabel?.text?.contains("未登录") == true)
+        update.tableView(update.tableView, didSelectRowAt: row)
+        func waitUntil(_ ready: () -> Bool) async throws {
+            let limit = Date().addingTimeInterval(9)
+            while !ready() && Date() < limit { try await Task.sleep(nanoseconds: 50_000_000) }
+            XCTAssertTrue(ready())
+        }
+        try await waitUntil {
+            guard let sheet = nav.presentedViewController as? UINavigationController,
+                  let login = sheet.topViewController as? UpdateDriveLoginViewController else { return false }
+            return (self.findView(accessibilityIdentifier: "marco.update.qr", in: login.view) as? UIImageView)?.image != nil
+        }
+        let sheet = try XCTUnwrap(nav.presentedViewController as? UINavigationController)
+        let login = try XCTUnwrap(sheet.topViewController as? UpdateDriveLoginViewController)
+        XCTAssertEqual(login.view.accessibilityIdentifier, "marco.update.login.quark")
+        XCTAssertEqual(sheet.viewControllers.count, 1)
+        try await captureWindow(window, filename: "\(prefix)_ota_login.png", settleSeconds: 0.10)
+        try await waitUntil { nav.presentedViewController == nil && storage.netdiskCredential(for: "quark") == credential }
+        XCTAssertTrue(nav.topViewController === update)
+        XCTAssertEqual(nav.viewControllers.count, 1)
+        let confirmed = update.tableView(update.tableView, cellForRowAt: row)
+        XCTAssertEqual(confirmed.detailTextLabel?.text, "夸克已登录")
+        update.tableView(update.tableView, didSelectRowAt: row)
+        try await waitUntil { nav.presentedViewController is UIAlertController && nav.presentedViewController?.isBeingPresented == false }
+        let menu = try XCTUnwrap(nav.presentedViewController as? UIAlertController)
+        XCTAssertTrue(menu.actions.contains { $0.title == "使用夸克下载到本机" })
+        XCTAssertFalse(menu.actions.contains { $0.title?.contains("百度") == true })
+        menu.dismiss(animated: false)
+    }
+
     func testSim35_FavoritesHistoryHubGeometryMineRowSyncViewingReportChartAndSwift6Isolation() async throws {
         let (_, isPad, wantLandscape) = simEnvironment()
         let scene = try activeWindowScene()

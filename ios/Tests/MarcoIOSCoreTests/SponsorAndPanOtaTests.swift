@@ -266,6 +266,17 @@ final class SponsorAndPanOtaTests: XCTestCase {
         XCTAssertFalse(dual.needsGuide(loggedIn: ["baidu"], hasSponsor: false))
         XCTAssertTrue(dual.panShares.allSatisfy { $0.entry.hasSuffix("-ios14-unsigned.ipa") })
         XCTAssertEqual(dual.sponsorUrl?.query, "platform=ios&version=1.2.3&file="+dual.file)
+        XCTAssertNil(regular.selectingDrive("baidu"))
+        XCTAssertNil(dual.selectingDrive("uc"))
+        for provider in dual.providers {
+            let selected = try XCTUnwrap(dual.selectingDrive(provider))
+            XCTAssertNil(selected.sponsorUrl)
+            XCTAssertEqual(selected.githubUrl, dual.githubUrl)
+            XCTAssertEqual(selected.panShares.map(\.provider), [provider])
+            XCTAssertEqual(selected.panShares.first?.entry, dual.file)
+            XCTAssertTrue(selected.needsGuide(loggedIn: [], hasSponsor: true))
+            XCTAssertFalse(selected.needsGuide(loggedIn: [provider], hasSponsor: false))
+        }
     }
     // A minimal single-entry ZIP_STORED, with a real CRC and central directory.
     private func zip(_ name: String, declared: Int? = nil) -> Data {

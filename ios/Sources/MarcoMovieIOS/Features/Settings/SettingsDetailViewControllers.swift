@@ -10297,6 +10297,10 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         case signingToolShareSheet
     }
 
+    lazy var updateLoginClient = UpdateDriveLoginViewController.Client(
+        start: { [service = store.netdiskService] in try await service.startQrSession(driveKey: $0) },
+        poll: { [service = store.netdiskService] in await service.pollQrSession($0) }
+    )
     private var activeTask: Task<Void, Never>?
     private var fetchedRelease: AppUpdateRelease?
     private var fetchedRelation: UpdateVersionRelation?
@@ -10494,6 +10498,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                     cell.detailTextLabel?.text = DevicePasses.shared.hasStoredSponsor ? "密钥已失效，请重新配置" : "粘贴密钥 · 本机验签"
                 }
             } else {
+                cell.accessibilityIdentifier = "marco.update.drive"
                 cell.textLabel?.text = fetchedRelease?.channels?.title ?? "夸克网盘极速更新"
                 cell.imageView?.image = UIImage(systemName: "icloud.and.arrow.down")
                 let logged = loggedDrives
@@ -10582,22 +10587,75 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 1, !isBusy else { return }
+        guard indexPath.section == 1, !isDownloading else { return }
         if indexPath.row == 0 { sponsorDialog(); return }
-        if updateProviders.count == 1 { scanDrive("quark"); return }
-        let alert = UIAlertController(title: "选择网盘", message: nil, preferredStyle: .actionSheet)
+        let logged = loggedDrives
+        if updateProviders == ["quark"], !logged.contains("quark") {
+            scanDrive("quark")
+            return
+        }
+        let source = tableView.cellForRow(at: indexPath)
+        let canDownload = !isChecking && hasDownloadableRelease
+        let available = updateProviders.filter { logged.contains($0) && canDownload && fetchedRelease?.channels?.selectingDrive($0) != nil }
+        let message: String
+        if !available.isEmpty {
+            message = "转存至网盘的 /MarcoMovie更新包，再下载到本机并校验。网盘不可用时将尝试 GitHub。"
+        } else if isChecking {
+            message = "正在检查更新，请稍后查看下载选项。"
+        } else if !logged.isEmpty {
+            message = "当前版本暂无可用的网盘更新包，已登录的账号可在下次更新时使用。"
+        } else {
+            message = "请选择要登录的网盘。"
+        }
+        let alert = UIAlertController(title: fetchedRelease?.channels?.title ?? "夸克网盘极速更新", message: message, preferredStyle: .actionSheet)
+        for key in available {
+            let name = key == "quark" ? "夸克" : "百度"
+            alert.addAction(UIAlertAction(title: "使用\(name)下载到本机", style: .default) { [weak self, weak source] _ in
+                self?.startVerifiedIpaDownload(postAction: .none, sourceView: source, drive: key)
+            })
+        }
+        if available.isEmpty && !isChecking && !logged.isEmpty {
+            alert.addAction(UIAlertAction(title: "重新检查更新", style: .default) { [weak self] _ in self?.checkUpdatesNow() })
+        }
         addScanActions(alert)
-        showUpdateSheet(alert, source: tableView.cellForRow(at: indexPath))
+        showUpdateSheet(alert, source: source)
     }
-    private func scanDrive(_ key: String) {
-        let vc = ConfigCenterViewController(store: store, initialDriveFilter: key == "baidu" ? .baidu : .quark)
-        vc.startScanningOnAppear = true
-        present(UINavigationController(rootViewController: vc), animated: true)
+
+    private func scanDrive(_ key: String, resume: PostDownloadTarget? = nil) {
+        guard let provider = NetdiskProvider(rawValue: key), updateProviders.contains(key),
+              !isDownloading, provider == .quark || provider == .baidu else { return }
+        let storage = store.storage
+        let privateSpace = storage.isPrivateSpaceActive
+        let originalRelease = fetchedRelease
+        let login = UpdateDriveLoginViewController(provider: provider, client: updateLoginClient, save: { value in
+            guard storage.isPrivateSpaceActive == privateSpace else { throw MarcoError.cancelled }
+            try storage.setNetdiskCredential(value, for: key)
+        }, onSuccess: { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil, storage.isPrivateSpaceActive == privateSpace else { return }
+            self.store.syncAllNetdiskCredentials()
+            self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+            guard let resume, !self.isBusy, self.fetchedRelease == originalRelease, self.loggedDrives.contains(key) else { return }
+            let source = self.tableView.cellForRow(at: IndexPath(row: 0, section: 0))
+            self.startVerifiedIpaDownload(postAction: resume, sourceView: source, drive: key)
+        })
+        MarcoModalPresenter.present(login, from: self, options: MarcoModalOptions(
+            detents: [.medium, .large], preferredFormSheetSize: CGSize(width: 400, height: 458),
+            wrapInNavigationController: true))
     }
-    private func addScanActions(_ alert: UIAlertController) {
+
+    private func addScanActions(_ alert: UIAlertController, resume: PostDownloadTarget? = nil) {
+        let logged = loggedDrives
         for provider in updateProviders {
-            let title = provider == "quark" ? "扫码登录夸克网盘极速更新（推荐）" : "扫码登录百度网盘"
-            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.scanDrive(provider) })
+            if resume != nil, fetchedRelease?.channels?.selectingDrive(provider) == nil { continue }
+            let title: String
+            if logged.contains(provider) {
+                title = provider == "quark" ? "重新扫码登录夸克" : "重新扫码登录百度网盘"
+            } else {
+                title = provider == "quark" ? "扫码登录夸克网盘极速更新（推荐）" : "扫码登录百度网盘"
+            }
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                self?.scanDrive(provider, resume: resume)
+            })
         }
     }
     private func showUpdateSheet(_ alert: UIAlertController, source: UIView?) {
@@ -10787,12 +10845,18 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         startVerifiedIpaDownload(postAction: .signingToolShareSheet, sourceView: sourceView)
     }
 
-    private func startVerifiedIpaDownload(postAction: PostDownloadTarget, sourceView: UIView?, githubOnly: Bool = false) {
-        guard let release = fetchedRelease, !isDownloading else { return }
+    private func startVerifiedIpaDownload(postAction: PostDownloadTarget, sourceView: UIView?,
+                                          githubOnly: Bool = false, drive: String? = nil) {
+        guard var selected = fetchedRelease, !isBusy, hasDownloadableRelease else { return }
+        if let drive {
+            guard let route = selected.channels?.selectingDrive(drive) else { return }
+            selected.channels = route
+        }
+        let release = selected
         if !githubOnly, let channels = release.channels,
            channels.needsGuide(loggedIn: loggedDrives, hasSponsor: DevicePasses.shared.currentSponsor != nil) {
             let alert = UIAlertController(title: channels.title, message: "登录后可使用网盘转存。也可以直接从 GitHub 下载。", preferredStyle: .actionSheet)
-            addScanActions(alert)
+            addScanActions(alert, resume: postAction)
             alert.addAction(UIAlertAction(title: "填入赞助者免转存加速密钥", style: .default) { [weak self] _ in self?.sponsorDialog() })
             alert.addAction(UIAlertAction(title: "使用 GitHub 备用源直接下载", style: .default) { [weak self, weak sourceView] _ in
                 self?.startVerifiedIpaDownload(postAction: postAction, sourceView: sourceView, githubOnly: true)

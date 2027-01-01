@@ -18,6 +18,13 @@ public struct UpdateChannels: Codable, Hashable, Sendable {
         panShares.contains { $0.provider == "baidu" } ? ["quark", "baidu"] : ["quark"]
     }
     public var title: String { providers.count > 1 ? "夸克 / 百度网盘极速更新" : "夸克网盘极速更新" }
+    /// Explicit drive selection keeps only that package's share plus the verified GitHub fallback.
+    /// The ordinary install buttons retain the original sponsor-first route.
+    public func selectingDrive(_ key: String) -> Self? {
+        guard providers.contains(key), let share = panShares.first(where: { $0.provider == key && $0.entry == file }) else { return nil }
+        return Self(size: size, file: file, sponsorUrl: nil, githubUrl: githubUrl, panShares: [share])
+    }
+
     public func needsGuide(loggedIn: Set<String>, hasSponsor: Bool) -> Bool {
         !panShares.isEmpty && !(hasSponsor && sponsorUrl != nil) &&
             !panShares.contains { loggedIn.contains($0.provider) }
