@@ -4810,15 +4810,15 @@ public struct UserProfile: Codable, Hashable, Sendable {
 
     public static func presetAvatarDisplayName(for rawId: String) -> String {
         switch resolvedPunkPresetAvatarId(for: rawId) {
-        case "avatar_punk_1": return "莫西干"
-        case "avatar_punk_2": return "赛博目镜"
-        case "avatar_punk_3": return "铆钉耳麦"
-        case "avatar_punk_4": return "闪电红毛"
-        case "avatar_punk_5": return "星芒墨镜"
+        case "avatar_punk_1": return "芽芽鸭"
+        case "avatar_punk_2": return "莓果兔"
+        case "avatar_punk_3": return "飞行熊"
+        case "avatar_punk_4": return "青柠龙"
+        case "avatar_punk_5": return "节拍企鹅"
         case "avatar_punk_6": return "棋盘幽灵"
-        case "avatar_punk_7": return "独眼伏特"
-        case "avatar_punk_8": return "暗夜小蝠"
-        default: return "莫西干"
+        case "avatar_punk_7": return "云帽象"
+        case "avatar_punk_8": return "星泉鲸"
+        default: return "芽芽鸭"
         }
     }
 

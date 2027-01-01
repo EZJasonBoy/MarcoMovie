@@ -3233,6 +3233,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 try posePNG.write(to: directory.appendingPathComponent("\(prefix)_greeting_\(index).png"))
                 XCTAssertNotEqual(SHA256.hash(data: posePNG), SHA256.hash(data: png))
                 try assertCompanionRendered(waving, index: index)
+                if index == 1 || index == 6 {
+                    for (reaction, time) in [(MarcoMascotView.Motion.stroll, Float(0.5)), (.nuzzle, 0.46),
+                                             (.twitch, 0.32), (.peek, 0.52), (.focus, 1), (.lift, 0.9)] {
+                        let response = companion.sampleReactionForTesting(reaction, t: time)
+                        if reaction == .nuzzle {
+                            // The duck closes both eyes. A dark iris is deliberately absent.
+                            XCTAssertGreaterThan(countOpaquePixels(response), countOpaquePixels(portrait) / 2)
+                        } else {
+                            try assertCompanionRendered(response, index: index)
+                        }
+                        let sample = try XCTUnwrap(response.pngData())
+                        let file = "\(prefix)_reaction_\(index)_\(reaction).png"
+                        try sample.write(to: directory.appendingPathComponent(file))
+                        XCTAssertNotEqual(SHA256.hash(data: try XCTUnwrap(response.pngData())), SHA256.hash(data: png))
+                    }
+                }
                 let side = companion.sampleTurnForTesting()
                 let sidePNG = try XCTUnwrap(side.pngData())
                 try sidePNG.write(to: directory.appendingPathComponent("\(prefix)_turn_\(index).png"))

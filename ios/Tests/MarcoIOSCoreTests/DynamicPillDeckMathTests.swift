@@ -403,7 +403,7 @@ final class DynamicPillDeckMathTests: XCTestCase {
         XCTAssertEqual(UserProfile.presetAvatarIds.count, 8)
         XCTAssertEqual(
             UserProfile.presetAvatarIds.map { UserProfile.presetAvatarDisplayName(for: $0) },
-            ["莫西干", "赛博目镜", "铆钉耳麦", "闪电红毛", "星芒墨镜", "棋盘幽灵", "独眼伏特", "暗夜小蝠"]
+            ["芽芽鸭", "莓果兔", "飞行熊", "青柠龙", "节拍企鹅", "棋盘幽灵", "云帽象", "星泉鲸"]
         )
         XCTAssertEqual(UserProfile.resolvedPunkPresetAvatarId(for: "cinema_prism"), "avatar_punk_1")
         XCTAssertEqual(UserProfile.resolvedPunkPresetAvatarId(for: "neon_director"), "avatar_punk_3")

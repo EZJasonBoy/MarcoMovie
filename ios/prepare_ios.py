@@ -9,6 +9,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 from pathlib import Path
 import plistlib
@@ -6396,7 +6397,8 @@ def _plant_paw(x: float, y: float, influence: bytes, palette: bytes) -> tuple[by
 
 def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
     """Expand packed sRGB into SceneKit's linear float4 colors at build time."""
-    animated = raw.startswith(b"MCM5")
+    articulated = raw.startswith(b"MCM7")
+    animated = articulated or raw.startswith(b"MCM5")
     rigged = animated or raw.startswith(b"MCM4")
     if not (rigged or raw.startswith(b"MCM1")) or len(raw) == 4:
         raise ValueError("Invalid companion asset")
@@ -6410,22 +6412,31 @@ def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
     offset = 4
     lid_stage = 11
     if animated:
-        if len(raw) < 40:
+        # MCM7 has nine clips (including the full wake and walk), framing
+        # and 18 bind pivots. Each sample adds 12 facial/ear transforms.
+        header_bytes = (3 + 18) * 16 if articulated else 32
+        if len(raw) < header_bytes + 8:
             raise ValueError("Incomplete companion motion library")
         length = struct.unpack_from("<I", raw, offset)[0]
-        joints, *samples = struct.unpack_from("<8f", raw, 8)
-        if joints != 18 or any(not n.is_integer() or not 2 <= n <= 240 for n in samples):
+        joints, *samples = struct.unpack_from("<10f" if articulated else "<8f", raw, 8)
+        if joints != (30 if articulated else 18) or any(not n.is_integer() or not 2 <= n <= 240 for n in samples):
             raise ValueError("Invalid companion motion headers")
-        if length != 32 + sum(samples) * (1 + 3*joints) * 16 or length+8 >= len(raw):
+        if length != header_bytes + sum(samples) * (1 + 3*joints) * 16 or length+8 >= len(raw):
             raise ValueError("Invalid companion motion length")
         offset = 8 + length
-        mesh = bytearray(b"MCM6") + data[4:offset]
+        if articulated:
+            if not all(math.isfinite(v) for (v,) in struct.iter_unpack("<f", data[8:offset])):
+                raise ValueError("Invalid companion motion values")
+            center, floor = struct.unpack_from("<ff", raw, 48)
+            if not -75 <= center <= 75 or not -200 <= floor < -50:
+                raise ValueError("Invalid companion framing")
+        mesh = bytearray(b"MCM8" if articulated else b"MCM6") + data[4:offset]
     while offset < len(data):
         if offset + header.size > len(data):
             raise ValueError("Incomplete companion batch header")
         joint, kind, count, indices = header.unpack_from(data, offset)
         start = offset + header.size
-        lid = animated and joint in (11, 12, 13)
+        lid = animated and not articulated and joint in (11, 12, 13)
         painted = rigged and not lid
         end = start + count * (44 if painted else 36)
         after = end + indices * 2
@@ -6436,7 +6447,9 @@ def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
                 raise ValueError("Mismatched eyelid shape keys")
             lid_mesh = (count, indices)
             lid_stage += 1
-        if painted and (joint != 10 or kind not in (0, 1, 3)):
+        if articulated and kind == 3 and (count % 3 or indices != count):
+            raise ValueError("Invalid companion strand layout")
+        if painted and (joint != 10 or kind not in ((0, 2, 3, 4, 5) if articulated else (0, 1, 3))):
             raise ValueError("Invalid rigged companion batch")
         if any(index >= count for (index,) in struct.iter_unpack("<H", data[end:after])):
             raise ValueError("Invalid companion vertex index")
@@ -6446,13 +6459,13 @@ def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
         weight_buffer = bytearray()
         index_buffer = bytearray()
         fmt = "<32s4B8s" if painted else "<32s4B"
-        planted = animated and character in (1, 2, 3, 4, 5, 7)
+        planted = animated and not articulated and character in (1, 2, 3, 4, 5, 7)
         for vertex, (geometry, r, g, b, a, *packed) in enumerate(struct.iter_unpack(fmt, data[start:end])):
             mesh.extend(geometry)
             mesh.extend(rgba.pack(colors[r], colors[g], colors[b], a / 255))
             if painted:
                 influence, palette = packed[0][:4], packed[0][4:]
-                if sum(influence) != 255 or max(palette) > (17 if animated else 6):
+                if sum(influence) != 255 or max(palette) > (29 if articulated else 17 if animated else 6):
                     raise ValueError("Invalid companion bone palette")
                 if planted:
                     # All three corners of a fur triangle retain the root's weights.
@@ -6476,7 +6489,7 @@ def _scenekit_mesh(raw: bytes, *, character: int = 0) -> bytes:
         mesh.extend(index_buffer)
         mesh.extend(data[end:after])
         offset = after
-    if animated and lid_stage != 14:
+    if animated and not articulated and lid_stage != 14:
         raise ValueError("Incomplete companion eyelids")
     return bytes(mesh)
 
@@ -6612,7 +6625,7 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         {"images": launch_images, "info": {"author": "xcode", "version": 1}},
     )
 
-    # 7. Built-in Punk Little Monster Avatar Presets (avatar_punk_1..8.imageset)
+    # 7. MarcoBuddy portraits, with persistent avatar IDs (avatar_punk_1..8.imageset)
     for preset_name in AVATAR_PRESET_NAMES:
         src_png = IOS_AVATAR_PRESETS_DIR / f"{preset_name}.png"
         if not src_png.is_file():

@@ -3553,9 +3553,15 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
 
 // MARK: - Personal Center ("我的") InsetGrouped Table Cells
 
+private final class BuddyAttentionDelegate: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
 private final class MineCompanionCell: UITableViewCell {
     static let reuseIdentifier = "MineCompanionCell"
 
+    private let attentionDelegate = BuddyAttentionDelegate()
     private let companion = MarcoMascotView(frame: .zero)
     private let picker = MarcoSecondaryGlassButton(title: MarcoBuddyWordmark.name, symbolName: "pawprint.fill")
     private let edit = UIButton(type: .system)
@@ -3588,7 +3594,29 @@ private final class MineCompanionCell: UITableViewCell {
         accessibilityIdentifier = "marco.mine.companion_header"
         companion.translatesAutoresizingMaskIntoConstraints = false
         companion.accessibilityIdentifier = "marco.mine.companion"
+        companion.resident = true
+        companion.onPawTap = { [weak self] in
+            guard let self, !self.unopened, !UIAccessibility.isReduceMotionEnabled else { return }
+            // Acknowledge the visitor without pressing a button on the user's behalf.
+            UIView.animateKeyframes(withDuration: 0.42, delay: 0, options: [.allowUserInteraction]) {
+                UIView.addKeyframe(withRelativeStartTime: 0, relativeDuration: 0.32) {
+                    self.edit.transform = CGAffineTransform(rotationAngle: -0.17).scaledBy(x: 1.13, y: 1.13)
+                }
+                UIView.addKeyframe(withRelativeStartTime: 0.32, relativeDuration: 0.68) {
+                    self.edit.transform = .identity
+                }
+            }
+        }
         contentView.addSubview(companion)
+        let attention = UILongPressGestureRecognizer(target: self, action: #selector(followFinger(_:)))
+        attention.cancelsTouchesInView = false
+        attention.delaysTouchesBegan = false
+        attention.delaysTouchesEnded = false
+        attention.minimumPressDuration = 0.09
+        attention.allowableMovement = 18
+        attention.delegate = attentionDelegate
+        contentView.addGestureRecognizer(attention)
+        contentView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(followFinger(_:))))
 
         greetingLabel.accessibilityIdentifier = "marco.mine.greeting_label"
         greetingLabel.textColor = MarcoColors.accentTint
@@ -3662,6 +3690,11 @@ private final class MineCompanionCell: UITableViewCell {
             textStack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -6),
             bottom
         ])
+    }
+
+    @objc private func followFinger(_ gesture: UIGestureRecognizer) {
+        let active = gesture.state == .began || gesture.state == .changed
+        companion.follow(active ? gesture.location(in: companion) : nil)
     }
 
     @objc private func editProfile() { onEdit?() }

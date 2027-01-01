@@ -330,12 +330,24 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             name = f"marco_companion_{index}"
             mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
             offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
+            self.assertEqual(mesh[:4], b"MCM8", index)
+            joints, *clips = struct.unpack_from("<10f", mesh, 8)
+            self.assertEqual(joints, 30, index)
+            self.assertTrue(all(2 <= length <= 240 for length in clips))
+            self.assertEqual(offset, 8 + 16 * (21 + 91 * sum(map(int, clips))))
             surface, lids = [], []
             while offset < len(mesh):
                 joint, kind, count, indices = struct.unpack_from("<BBHI", mesh, offset)
                 offset += 8
+                self.assertEqual(joint, 10)
+                self.assertIn(kind, (0, 2, 4), "No portrait layers, fur or visor overlays")
                 if joint == 10 and kind != 3:
                     surface.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
+                    if mesh.startswith(b"MCM8"):
+                        for n in range(count):
+                            bone = struct.unpack_from("<H", mesh, offset+64*count+8*n)[0]
+                            if 24 <= bone <= 27:
+                                lids.append(struct.unpack_from("<3f", mesh, offset+48*n))
                 elif joint == 13:
                     lids.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
                 offset += count*(72 if joint == 10 else 48) + indices*2
@@ -407,14 +419,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
             start = 8 + struct.unpack_from("<I", mesh, 4)[0]
             joint, kind, count, _ = struct.unpack_from("<BBHI", mesh, start)
-            self.assertEqual((joint, kind), (10, 1))
+            articulated = mesh.startswith(b"MCM8")
+            self.assertEqual((joint, kind), (10, 0 if articulated else 1))
             body = start + 8
+            sole = struct.unpack_from("<f", mesh, 52)[0] + 6 if articulated else -136
             weights = body + count * 48
             palette = weights + count * 16
             paws = [0, 0]
             for i in range(count):
                 x, y = struct.unpack_from("<ff", mesh, body + i * 48)
-                if y > -136:
+                if y > sole:
                     continue
                 side = int(x >= 0)
                 paws[side] += 1
@@ -425,6 +439,21 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             weights, ids = prepare_ios._plant_paw(-60, y, bytes([160, 65, 30, 0]), bytes([0, 14, 16, 1]))
             self.assertEqual(sum(weights), 255)
             self.assertEqual(len(ids), 4)
+
+    def test_articulated_motion_header_and_palette(self) -> None:
+        motion = struct.pack("<12f", 30, *([2]*9), 18, -125) + bytes(18*16 + 18*91*16)
+        vertex = bytes(32) + bytes([255]*5 + [0,0,0,29,0,0,0])
+        batch = struct.pack("<BBHI", 10, 2, 3, 3) + vertex*3 + struct.pack("<3H", 0, 1, 2)
+        raw = b"MCM7" + struct.pack("<I", len(motion)) + motion + batch
+        mesh = prepare_ios._scenekit_mesh(raw)
+        self.assertEqual(mesh[:8+len(motion)], b"MCM8"+raw[4:8+len(motion)])
+        for offset, value in ((8,18), (12,0), (48,1000), (52,0), (56,float("nan")), (344,float("inf"))):
+            bad = bytearray(raw)
+            struct.pack_into("<f", bad, offset, value)
+            with self.assertRaises(ValueError):
+                prepare_ios._scenekit_mesh(bytes(bad))
+        with self.assertRaises(ValueError):
+            prepare_ios._scenekit_mesh(raw[:-10]+bytes([30])+raw[-9:])
 
     def test_motion_library_validation_and_lid_topology(self) -> None:
         # A small two-frame clip for every control, plus three matching lid meshes.

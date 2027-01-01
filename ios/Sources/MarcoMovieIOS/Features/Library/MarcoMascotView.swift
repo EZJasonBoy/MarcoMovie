@@ -12,6 +12,14 @@ final class MarcoMascotView: UIView {
     private let turntable = SCNNode()
     private var yaw: Float = 0
     private var elevation: Float = 0
+    private var zoom: CGFloat = 1
+    private var holding = false
+    private var grip = CGPoint.zero
+    private var displacement = CGPoint.zero
+    private var releaseWeight: Float = 0
+    private var focusWeight: Float = 0
+    private var sway: Float = 0
+    private var releaseSway: Float = 0
     var onManualOrbit: (() -> Void)?
     var inspecting = false {
         didSet { ground.isHidden = inspecting; setNeedsLayout() }
@@ -33,6 +41,7 @@ final class MarcoMascotView: UIView {
     }
 
     func look(from point: Viewpoint, animated: Bool = true) {
+        if zoom != 1 { zoom = 1; setNeedsLayout() }
         switch point {
         case .front: (yaw, elevation) = (0, 0)
         case .back: (yaw, elevation) = (.pi, 0)
@@ -63,6 +72,13 @@ final class MarcoMascotView: UIView {
     private var action = Motion.breathe
     private var drag: Float = 0
     private var previous: Motion?
+    var resident = false
+    var onPawTap: (() -> Void)?
+    private var idleBeat = 0
+    private var didReach = false
+    private var pointer = SIMD2<Float>.zero
+    private var looking = false
+    private var ear: Float = 1
     private let cover = UIImageView()
     var keepsFirstFrame = false
     // During a ceremony its display link is the sole pose owner, even after
@@ -80,6 +96,7 @@ final class MarcoMascotView: UIView {
 
     enum Motion {
         case breathe, greet, hop, signature, settle, open, arrive, blink, wake, walk
+        case nuzzle, twitch, stroll, peek, focus, lift
 
         var duration: Double {
             switch self {
@@ -88,6 +105,13 @@ final class MarcoMascotView: UIView {
             case .blink: return 0.22
             case .settle: return 0.42
             case .hop: return 1.08
+            case .stroll: return 4.2
+            case .nuzzle: return 1.3
+            case .twitch: return 0.89
+            case .peek: return 2.12
+            case .focus: return 0.36
+            case .lift: return 0.48
+            case .greet: return 2.24
             case .breathe: return 1.94
             default: return 1.58
             }
@@ -137,10 +161,14 @@ final class MarcoMascotView: UIView {
         illuminate(.ambient, UIColor(white: 0.66, alpha: 1), SCNVector3Zero)
         illuminate(.omni, UIColor(red: 0.56, green: 0.53, blue: 0.51, alpha: 1), SCNVector3(-420, 660, 800))
         illuminate(.omni, UIColor(red: 0.38, green: 0.44, blue: 0.58, alpha: 1), SCNVector3(560, 290, -540))
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(react)))
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))
         let pan = UIPanGestureRecognizer(target: self, action: #selector(track(_:)))
         pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
+        addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(zoomStage(_:))))
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(liftBuddy(_:)))
+        hold.minimumPressDuration = 0.34
+        addGestureRecognizer(hold)
         isAccessibilityElement = true
         accessibilityTraits = .button
         for name in [UIApplication.willResignActiveNotification, UIAccessibility.reduceMotionStatusDidChangeNotification] {
@@ -158,14 +186,15 @@ final class MarcoMascotView: UIView {
         if stage.bounds.size != bounds.size { cover.image = nil }
         stage.frame = bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let width: CGFloat = inspecting ? 390 : (rig?.index == 8 ? 348 : 318)
-        let height = max(inspecting ? 390 : 366, width * bounds.height / bounds.width)
+        let width: CGFloat = inspecting ? 340 : (rig?.hasFace == true ? 278 : 318)
+        let framing: CGFloat = inspecting ? 346 : (rig?.hasFace == true ? 312 : 366)
+        let height = max(framing, width * bounds.height / bounds.width) / zoom
         camera.fieldOfView = 2 * atan(height / 2300) * 180 / .pi
         let unit = bounds.height / height
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         ground.bounds = CGRect(x: 0, y: 0, width: 208 * unit, height: 36 * unit)
-        ground.position = CGPoint(x: bounds.midX, y: bounds.midY + (rig?.index == 0 ? 142 : 156) * unit)
+        ground.position = CGPoint(x: bounds.midX, y: bounds.midY + (rig?.index == 0 ? 142 : (rig?.floorDepth ?? 156)) * unit)
         CATransaction.commit()
         stage.setNeedsDisplay()
         holdFrame()
@@ -264,6 +293,15 @@ final class MarcoMascotView: UIView {
         return result
     }
 
+    func sampleReactionForTesting(_ motion: Motion, t: Float) -> UIImage {
+        stopMotion()
+        rig?.pose(motion, t, drag: -1, pitch: 0.5)
+        SCNTransaction.flush()
+        let image = stage.snapshot()
+        stopMotion()
+        return image
+    }
+
     func sampleTurnForTesting() -> UIImage {
         stopMotion()
         rig?.pose(.walk, 0.43, drag: 0)
@@ -282,10 +320,45 @@ final class MarcoMascotView: UIView {
     }
     #endif
 
+    @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        guard !isOpening, let rig, rig.hasFace, !inspecting, !drivenByCeremony,
+              !UIAccessibility.isReduceMotionEnabled else { react(); return }
+        let point = tap.location(in: self)
+        let x = point.x / max(1, bounds.width)
+        let y = point.y / max(1, bounds.height)
+        guard y < 0.49 else { react(); return }
+        guard interruptible else { return }
+        MarcoHaptics.selection()
+        ear = x < 0.5 ? -1 : 1
+        play(abs(x - 0.5) > 0.115 && y < 0.36 ? .twitch : .nuzzle)
+    }
+
+    private var interruptible: Bool {
+        link == nil || action == .breathe || action == .stroll || action == .peek || action == .focus
+    }
+
+    // The header observes touches without swallowing taps or vertical scroll.
+    func follow(_ point: CGPoint?) {
+        guard resident, !isOpening, !drivenByCeremony, rig?.hasFace == true,
+              !UIAccessibility.isReduceMotionEnabled, interruptible else { return }
+        if let point {
+            pointer = SIMD2(Float(tanh((point.x - bounds.midX) / max(1, bounds.width * 0.45))),
+                            Float(tanh((bounds.height * 0.34 - point.y) / max(1, bounds.height * 0.42))))
+            if !looking {
+                focusWeight = 0
+                play(.focus)
+                looking = true
+            }
+        } else if looking {
+            looking = false
+            start = CACurrentMediaTime()
+        }
+    }
+
     @objc func react() {
         guard !isOpening, let rig else { return }
         if rig.index == 0 { onOpen?(); return }
-        guard link == nil || action == .breathe else { return }
+        guard interruptible else { return }
         MarcoHaptics.selection()
         let options: [Motion] = [.greet, .hop, .signature]
         let next = options.filter { $0 != previous }.randomElement() ?? .signature
@@ -293,13 +366,52 @@ final class MarcoMascotView: UIView {
         play(UIAccessibility.isReduceMotionEnabled ? .blink : next)
     }
 
+    @objc private func zoomStage(_ pinch: UIPinchGestureRecognizer) {
+        guard inspecting, pinch.state == .began || pinch.state == .changed else { return }
+        zoom = min(2.4, max(1, zoom * pinch.scale))
+        pinch.scale = 1
+        setNeedsLayout()
+    }
+
+    @objc private func liftBuddy(_ hold: UILongPressGestureRecognizer) {
+        guard let parent = superview else { return }
+        let location = hold.location(in: parent)
+        switch hold.state {
+        case .began:
+            guard visible else { return }
+            stopMotion()
+            grip = location
+            play(.lift)
+            holding = true
+            MarcoHaptics.selection()
+        case .changed where holding:
+            let w = max(1, bounds.width * 0.25)
+            let h = max(1, bounds.height * 0.24)
+            displacement.x = w * tanh((location.x - grip.x) / w)
+            displacement.y = min(h * 0.43, h * tanh((location.y - grip.y) / h))
+        case .ended, .cancelled, .failed:
+            guard holding else { return }
+            holding = false
+            releaseWeight = min(1, Float((CACurrentMediaTime() - start) * 5))
+            releaseSway = sway
+            displacement = CGPoint(x: transform.tx, y: transform.ty)
+            start = CACurrentMediaTime()
+        default: break
+        }
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer is UIPinchGestureRecognizer { return inspecting }
+        if gestureRecognizer is UILongPressGestureRecognizer {
+            return resident && !inspecting && !isOpening && !drivenByCeremony && rig?.hasFace == true
+                && !UIAccessibility.isReduceMotionEnabled && interruptible
+        }
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         if inspecting { return true }
         let v = pan.velocity(in: self)
-        return !isOpening && !UIAccessibility.isReduceMotionEnabled && abs(v.x) > abs(v.y)
+        return !isOpening && !holding && !drivenByCeremony && !UIAccessibility.isReduceMotionEnabled && abs(v.x) > abs(v.y)
     }
 
     @objc private func track(_ pan: UIPanGestureRecognizer) {
@@ -342,7 +454,9 @@ final class MarcoMascotView: UIView {
         idle = Timer.scheduledTimer(withTimeInterval: Double.random(in: 2.6...4.6), repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.visible, self.link == nil, !self.isOpening else { return }
-                self.play(.breathe)
+                self.idleBeat = (self.idleBeat + 1) % 5
+                let cycle: [Motion] = [.breathe, .peek, .breathe, .stroll, .breathe]
+                self.play(self.resident && self.rig?.hasFace == true ? cycle[self.idleBeat] : .breathe)
             }
         }
     }
@@ -353,6 +467,9 @@ final class MarcoMascotView: UIView {
         link = nil
         guard visible else { stopMotion(); return }
         if keepsFirstFrame { layoutIfNeeded(); holdFrame() }
+        if next != .focus { looking = false }
+        transform = .identity
+        didReach = false
         action = next
         start = CACurrentMediaTime()
         let timer = CADisplayLink(target: self, selector: #selector(tick))
@@ -368,11 +485,47 @@ final class MarcoMascotView: UIView {
     @objc private func tick() {
         guard visible else { stopMotion(); return }
         let t = Float((CACurrentMediaTime() - start) / action.duration)
+        if action == .focus {
+            if looking { focusWeight = min(1, t * 2.4) }
+            let strength = looking ? focusWeight : focusWeight * max(0, 1 - t)
+            rig?.pose(.focus, strength, drag: pointer.x, pitch: pointer.y)
+            if !looking && t >= 1 { stopMotion(); scheduleIdle() }
+            return
+        }
+        if action == .lift {
+            let weight: Float
+            if holding {
+                let dx = displacement.x - transform.tx
+                let dy = displacement.y - transform.ty
+                let dt = min(0.08, (link?.targetTimestamp ?? 0) - (link?.timestamp ?? 0))
+                let ease = CGFloat(1 - exp(-23 * dt))
+                transform = CGAffineTransform(translationX: transform.tx + ease * dx, y: transform.ty + ease * dy)
+                let inertia = Float(tanh(-dx / max(1, bounds.width * 0.09)))
+                sway += Float(ease) * (inertia + 0.16 * sin(t * 4.7) - sway)
+                weight = min(1, t * 2.4)
+            } else {
+                guard t < 1 else { stopMotion(); scheduleIdle(); return }
+                let fall = cos(t * 5.2) * (1 - t) * (1 - t)
+                transform = CGAffineTransform(translationX: displacement.x * CGFloat(fall),
+                                              y: displacement.y * CGFloat(fall))
+                sway = releaseSway * fall
+                weight = releaseWeight * fall
+            }
+            rig?.pose(.lift, weight, drag: sway, pitch: sin(t * 5.6))
+            return
+        }
+        if action == .stroll {
+            // Approach the controls, investigate, and pad back to the resting spot.
+            let step = CGFloat(min(1, max(0, min(t, 1-t) / 0.345)))
+            let travel = step * step * (3 - 2 * step)
+            transform = CGAffineTransform(translationX: -bounds.width * 0.185 * travel, y: 0)
+            if !didReach && t >= 0.49 { didReach = true; onPawTap?() }
+        }
         if t >= 1 {
             stopMotion()
             scheduleIdle()
         } else {
-            rig?.pose(action, t, drag: drag)
+            rig?.pose(action, t, drag: action == .twitch ? ear : drag)
         }
     }
 
@@ -383,6 +536,11 @@ final class MarcoMascotView: UIView {
         stage.isPlaying = false
         if drivenByCeremony { return }
         drag = 0
+        holding = false
+        displacement = .zero
+        sway = 0
+        looking = false
+        transform = .identity
         rig?.pose(.breathe, 0, drag: 0)
         stage.setNeedsDisplay()
         holdFrame()
@@ -400,6 +558,9 @@ private final class CompanionRig {
     private var dynamics: BuddyDynamics
     private var motionData: [SIMD4<Float>] = []
     private var ranges: [Range<Int>] = []
+    private var firstFrame = 2
+    private(set) var floorDepth: CGFloat = 156
+    private var restCenter: Float = 0
     private var eyelidSurface: SCNNode?
     private let eyelidShapes = SCNMorpher()
 
@@ -425,13 +586,22 @@ private final class CompanionRig {
             }
             load(data, from: 4, joints: joints, skeleton: skeleton)
         } else {
-            guard data.count >= 40, data.starts(with: "MCM6".utf8) else { return }
+            let articulated = data.starts(with: "MCM8".utf8)
+            guard data.count >= 40, articulated || data.starts(with: "MCM6".utf8) else { return }
             let size = data[4..<8].reversed().reduce(0) { $0 * 256 + Int($1) }
             guard size >= 32, size % 16 == 0, size + 8 < data.count else { return }
             motionData = Array(repeating: SIMD4<Float>.zero, count: size / 16)
             _ = motionData.withUnsafeMutableBytes { data.copyBytes(to: $0, from: 8..<(8 + size)) }
-            guard motionData[0].x == 18 else { return }
-            for _ in 0..<18 {
+            let boneCount = articulated ? 30 : 18
+            firstFrame = articulated ? 21 : 2
+            guard motionData.count >= firstFrame, motionData[0].x == Float(boneCount) else { return }
+            if articulated {
+                restCenter = motionData[2].z
+                floorDepth = CGFloat(restCenter - motionData[2].w)
+                let pivots = motionData[3..<firstFrame].map { SIMD3<Float>($0.x, $0.y, $0.z) }
+                dynamics = BuddyDynamics(index: index, bindPivots: pivots)
+            }
+            for _ in 0..<boneCount {
                 // Bone matrices already include the complete parent chain,
                 // including the two-link leg solve for a planted foot.
                 let bone = SCNNode()
@@ -442,14 +612,14 @@ private final class CompanionRig {
                 tipBones.append(tip)
             }
             var start = 0
-            for n in 1...7 {
+            for n in 1...(articulated ? 9 : 7) {
                 let frames = motionData[n / 4][n % 4]
                 guard (2...240).contains(frames) else { return }
                 let end = start + Int(frames)
                 ranges.append(start..<end)
                 start = end
             }
-            guard 2 + start * (1 + 3 * articulations.count) == motionData.count else {
+            guard firstFrame + start * (1 + 3 * articulations.count) == motionData.count else {
                 ranges.removeAll()
                 return
             }
@@ -461,7 +631,7 @@ private final class CompanionRig {
     private func load(_ data: Data, from start: Int, joints: [SCNNode], skeleton: SCNNode) {
         let bones = articulations
         let atlas = index == 1 ? 0 : (index <= 4 ? 1 : 2)
-        let coat = index == 0 ? nil : UIImage(named: "marco_coat_\(atlas)")
+        let coat = bones.count != 18 ? nil : UIImage(named: "marco_coat_\(atlas)")
         let rest = bones.map { _ in NSValue(scnMatrix4: SCNMatrix4Identity) }
         var offset = start
         var lidTargets: [SCNGeometry] = []
@@ -492,7 +662,36 @@ private final class CompanionRig {
             material.isDoubleSided = true
             material.readsFromDepthBuffer = true
             material.writesToDepthBuffer = true
-            if kind == 1, let coat {
+            if bones.count == 30 {
+                // Baked contact colour is linear. Use the same studio key and
+                // edge light all around, including the back of the costume.
+                material.lightingModel = .constant
+                material.diffuse.contents = UIColor.white
+                if kind == 5 {
+                    // The rose visor sits in front of independently animated eyes.
+                    material.transparency = 0.36
+                    material.writesToDepthBuffer = false
+                    material.isDoubleSided = false
+                }
+                let shine = kind == 2 ? "0.058" : (kind == 4 ? "0.006" : "0.014")
+                let edge = kind == 4 ? "0.012" : "0.043"
+                let satin = kind == 0 ? "0.098" : "0.0"
+                material.shaderModifiers = [.surface: """
+                    #pragma body
+                    float3 N = normalize(_surface.normal);
+                    float key = clamp(dot(N,normalize(float3(-0.52,0.76,1.0))) * 0.64 + 0.41, 0.0, 1.0);
+                    float glint = pow(max(0.0,dot(N,normalize(float3(-0.46,0.56,1.65)))),24.0);
+                    float rim = pow(clamp(1.0 - abs(N.z), 0.0, 1.0),2.4) * (0.47 + 0.53*N.y);
+                    float3 light = float3(0.31,0.347,0.403) + float3(0.575,0.558,0.546) * key;
+                    // Long soft reflection across fabric folds. The camera-space
+                    // surface normal changes continuously during orbit and skinning.
+                    float band = pow(max(0.0,dot(N,normalize(float3(-0.18,0.12,1.0)))),16.0);
+                    float sheen = band * exp(-23.0*(N.x+0.18)*(N.x+0.18));
+                    light += float3(0.93,0.97,1.0) * (sheen * \(satin));
+                    _surface.diffuse.rgb = _surface.diffuse.rgb * light
+                        + float3(0.83,0.76,1.0) * (rim * \(edge)) + glint * \(shine);
+                    """]
+            } else if kind == 1, let coat {
                 // Keep the face's painted highlights, while letting grazing
                 // surfaces roll into shadow as their actual normals turn.
                 material.lightingModel = .constant
@@ -518,6 +717,7 @@ private final class CompanionRig {
             material.shininess = kind == 5 ? 0.5 : 0.32
             shape.materials = [material]
             let part = SCNNode(geometry: shape)
+            if bones.count == 30 && kind == 5 { part.renderingOrder = 10 }
             if isLid {
                 if joint == 11 {
                     eyelidSurface = part
@@ -541,12 +741,12 @@ private final class CompanionRig {
                 var ids = data.subdata(in: weightsEnd..<end)
                 let groom = kind == 3
                 if groom {
-                    // MCM6 fur triangles are root-left, root-right, tip. Only the
+                    // Fur triangles are root-left, root-right, tip. Only the
                     // third vertex uses the spring palette. Never detach a root.
                     ids.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
                         let words = buffer.bindMemory(to: UInt16.self)
                         for tip in Swift.stride(from: 2, to: count, by: 3) {
-                            for k in 0..<4 { words[4*tip+k] += 18 }
+                            for k in 0..<4 { words[4*tip+k] += UInt16(bones.count) }
                         }
                     }
                 }
@@ -566,7 +766,9 @@ private final class CompanionRig {
         }
     }
 
-    func pose(_ motion: MarcoMascotView.Motion, _ t: Float, drag: Float) {
+    var hasFace: Bool { articulations.count == 30 }
+
+    func pose(_ motion: MarcoMascotView.Motion, _ t: Float, drag: Float, pitch: Float = 0) {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
@@ -574,12 +776,15 @@ private final class CompanionRig {
             poseGift(motion, t, drag)
             return
         }
-        guard ranges.count == 7 else { return }
+        guard ranges.count == 7 || ranges.count == 9 else { return }
+        let articulated = ranges.count == 9
         let clip: Int
         var progress = t
         switch motion {
         case .breathe: clip = 0
-        case .wake, .walk: clip = 0; progress = 0
+        case .wake, .walk:
+            clip = articulated ? (motion == .wake ? 7 : 8) : 0
+            if !articulated { progress = 0 }
         case .greet: clip = 1
         case .hop: clip = 2
         case .signature: clip = 3
@@ -588,14 +793,31 @@ private final class CompanionRig {
             progress = 0.5 + 0.5 * drag * pow(1 - t, 3) * cos(t * .pi * 2)
         case .blink: clip = 5
         case .arrive: clip = 6
+        case .stroll:
+            if t < 0.345 || t > 0.655 {
+                clip = 8
+                progress = t < 0.345 ? t / 0.345 : (t - 0.655) / 0.345
+            } else {
+                clip = 0
+                progress = (t - 0.345) / 0.31
+            }
+        case .nuzzle:
+            clip = 5
+            progress = min(1, t * 0.88 + 0.12 * pow(t, 3))
+        case .twitch, .peek, .focus:
+            clip = 0
+            progress = motion == .focus ? 0 : t
+        case .lift:
+            clip = 0
+            progress = 0
         case .open: return
         }
         let span = ranges[clip]
         let sample = max(0, min(1, progress)) * Float(span.count - 1)
         let base = span.lowerBound + Int(sample)
         let stride = 1 + 3 * articulations.count
-        let a = 2 + base * stride
-        let b = 2 + min(span.upperBound - 1, base + 1) * stride
+        let a = firstFrame + base * stride
+        let b = firstFrame + min(span.upperBound - 1, base + 1) * stride
         let mix = sample - Float(Int(sample))
         func row(_ i: Int) -> SIMD4<Float> {
             let first = motionData[a + i]
@@ -608,11 +830,26 @@ private final class CompanionRig {
                 row(j), row(j + 1), row(j + 2), SIMD4<Float>(0, 0, 0, 1)
             ).transpose)
         }
-        let pose = dynamics.performance(basePose, wake: motion == .wake ? t : nil, walk: motion == .walk ? t : nil)
-        let solved = dynamics.step(pose, at: CACurrentMediaTime())
-        for i in articulations.indices {
+        if articulated {
+            interact(&basePose, motion: motion, t: t, drag: drag, pitch: pitch)
+        }
+        let carriers = articulated ? Array(basePose.prefix(18)) :
+            dynamics.performance(basePose, wake: motion == .wake ? t : nil, walk: motion == .walk ? t : nil)
+        let solved = dynamics.step(carriers, at: CACurrentMediaTime())
+        for i in carriers.indices {
             articulations[i].simdTransform = solved.skin[i]
             tipBones[i].simdTransform = solved.tips[i]
+        }
+        if articulated {
+            // Facial transforms already contain all parent motion including
+            // the head. Apply secondary displacement only to tip transforms.
+            let drift = solved.tips[2].columns.3 - solved.skin[2].columns.3
+            for i in 18..<articulations.count {
+                articulations[i].simdTransform = basePose[i]
+                var tip = basePose[i]
+                tip.columns.3 += drift
+                tipBones[i].simdTransform = tip
+            }
         }
         var closure = CGFloat(row(0).x)
         if motion == .wake {
@@ -627,7 +864,84 @@ private final class CompanionRig {
             eyelidShapes.setWeight(max(0, 2 * closure - 1), forTargetAt: 1)
         }
         let appear: Float = motion == .arrive ? 1 - pow(1 - t, 4) * 0.55 : 1
+        root.position.y = -restCenter * appear
         root.scale = SCNVector3(appear, appear, appear)
+    }
+
+    private func interact(_ pose: inout [simd_float4x4], motion: MarcoMascotView.Motion,
+                          t: Float, drag: Float, pitch: Float) {
+        typealias V = SIMD3<Float>
+        let pitchAxis = V(1,0,0), vertical = V(0,1,0), roll = V(0,0,1)
+        func around(_ p: V, _ axis: V, _ angle: Float) -> simd_float4x4 {
+            BuddyDynamics.offset(p) * simd_float4x4(simd_quatf(angle: angle, axis: axis)) * BuddyDynamics.offset(-p)
+        }
+        func face(_ rotation: simd_float4x4) {
+            pose[2] = rotation * pose[2]
+            for i in 18..<30 { pose[i] = rotation * pose[i] }
+        }
+        func look(_ x: Float, _ y: Float) {
+            for i in 20...21 {
+                let sign: Float = i == 20 ? -1 : 1
+                let spacing: Float = [0,27,27,30,27,25.68,25.6,30,29.43][index]
+                let p = V(sign * spacing, [0,45,45,45,45,41,47,45,38][index],
+                          [0,48,50,46,45,44,37,45,65][index])
+                pose[i] = pose[i] * around(p,vertical,0.12*x) * around(p,pitchAxis,-0.08*y)
+            }
+            face(around(.zero,vertical,0.30*x) * around(.zero,pitchAxis,-0.18*y))
+        }
+        let u = sin(Float.pi * t)
+        switch motion {
+        case .lift:
+            // The grip stays near the crown. Elbows and ankles have different
+            // pivots, so extremities trail the torso as the drag reverses.
+            let swing = around(V(0,72,0),roll,0.23 * drag * t)
+            let fold = around(V(0,0,0),pitchAxis,-0.11 * t)
+            for i in pose.indices { pose[i] = fold * pose[i] }
+            face(around(.zero,pitchAxis,-0.09 * t))
+            for side in 0...1 {
+                let s: Float = side == 0 ? -1 : 1
+                let arm = around(V(s*47,-14,-1),roll,s * (0.31 + s * 0.15 * pitch) * t)
+                let elbow = around(V(s*59,-39,6),pitchAxis,(-0.19 + s * 0.27 * pitch) * t)
+                pose[3+side] = arm * pose[3+side]
+                for i in [5+side,7+side] { pose[i] = arm * elbow * pose[i] }
+                let leg = around(V(s*23,-72,-5),pitchAxis,(0.08 + s * 0.18 * pitch) * t)
+                let knee = around(V(s*26,-92,2),pitchAxis,(-0.29 - s * 0.14 * pitch) * t)
+                pose[12+side] = leg * pose[12+side]
+                for i in [14+side,16+side] { pose[i] = leg * knee * pose[i] }
+            }
+            for i in pose.indices { pose[i] = swing * pose[i] }
+        case .focus:
+            look(drag * t, pitch * t)
+        case .nuzzle:
+            let lean = sin(2 * Float.pi * t) * u
+            face(around(.zero,roll,0.17*lean) * around(.zero,pitchAxis,-0.15*u))
+            for i in 18...19 {
+                let sign: Float = i == 18 ? -1 : 1
+                pose[i] = pose[i] * around(V(sign*34,86,0),roll,-sign*0.24*u)
+            }
+        case .twitch:
+            let i = drag < 0 ? 18 : 19
+            let bounce = sin(5 * Float.pi * t) * u * (1-t)
+            pose[i] = pose[i] * around(V(drag*34,86,0),roll,drag*0.62*bounce)
+            look(drag*u,0.7*u)
+            face(around(.zero,roll,-drag*0.08*u))
+        case .peek:
+            look(-u,0.5*u)
+            face(around(.zero,roll,0.21*u))
+        case .stroll:
+            if t < 0.345 {
+                let yaw = -1.55 * sin(.pi * t / 0.345)
+                let turn = around(.zero,vertical,yaw)
+                for i in pose.indices { pose[i] = turn * pose[i] }
+            } else if t <= 0.655 {
+                let reach = sin(Float.pi * (t-0.345) / 0.31)
+                look(-reach,-reach)
+                face(around(.zero,roll,0.15*reach))
+                let arm = around(V(-47,-14,-1),roll,(index == 6 ? -0.29 : -0.64)*reach)
+                for i in [3,5,7] { pose[i] = arm * pose[i] }
+            }
+        default: break
+        }
     }
 
     private func poseGift(_ motion: MarcoMascotView.Motion, _ t: Float, _ drag: Float) {
@@ -691,7 +1005,7 @@ final class BuddyOrbitViewController: UIViewController {
         let hint = UILabel()
         hint.font = .preferredFont(forTextStyle: .footnote)
         hint.textColor = .secondaryLabel
-        hint.text = "拖动旋转 · 轻点互动"
+        hint.text = "拖动旋转 · 捏合缩放 · 轻点互动"
         for label in [name,hint] {
             label.adjustsFontForContentSizeCategory = true
             label.textAlignment = .center

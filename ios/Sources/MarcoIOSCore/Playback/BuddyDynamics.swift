@@ -37,8 +37,12 @@ public struct BuddyDynamics {
     private var coat = Array(repeating: Spring(), count: 18)
     private var previous: [V]?
     private var lastTime: Double?
-    public init(index: Int) {
+    public init(index: Int, bindPivots: [V]? = nil) {
         self.index = min(8, max(1, index))
+        if let bindPivots, bindPivots.count == 18 {
+            anchors = bindPivots
+            return
+        }
         let ankles: [Float] = [0,46,36,39,43,46,35,40,15]
         let ankle = ankles[self.index]
         let legs = [V(-ankle*0.77,-82,-5),V(ankle*0.77,-82,-5),
@@ -170,7 +174,7 @@ public struct BuddyDynamics {
                 skin[i] = Self.offset(tension[i].x) * input[i]
             }
             let reaches: [Float] = [0,3.3,0,1.3,2.9,3.1,0,1.9,1.1]
-            let reach = reaches[index]
+            let reach = max(1.1, reaches[index])
             let drift = -velocity * 0.017
             let desired = drift * min(1, reach/max(0.001,simd_length(drift)))
             coat[i].integrate(desired, frequency: 24 + Float(i%4)*3, damping: 0.57, dt: dt)
