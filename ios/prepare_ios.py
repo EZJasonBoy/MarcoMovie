@@ -6853,6 +6853,7 @@ def generate_info_plist(min_ios: str = DEFAULT_MIN_IOS, runner_dir: Path = RUNNE
     }
     if _buddy_fitting_test():
         info["MarcoBuddyFittingTest"] = True
+        info["MarcoOTATest"] = True
     plist_path = runner_dir / "Info.plist"
     plist_path.write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_XML, sort_keys=False))
     return plist_path
@@ -7374,7 +7375,9 @@ def generate_xcodeproj(
     swift_conds_release = ["$(inherited)"] + list(enabled_macros)
     if _buddy_fitting_test():
         swift_conds_debug.append("MARCO_BUDDY_FITTING_TEST")
+        swift_conds_debug.append("MARCO_OTA_TEST")
         swift_conds_release.append("MARCO_BUDDY_FITTING_TEST")
+        swift_conds_release.append("MARCO_OTA_TEST")
 
     include_search_paths = [
         "$(SRCROOT)/../Sources/CQuickJS/include",

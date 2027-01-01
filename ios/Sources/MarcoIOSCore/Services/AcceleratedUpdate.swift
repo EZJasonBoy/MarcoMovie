@@ -13,6 +13,7 @@ extension AppUpdateService {
         return result
     }
     private func acceleratedFile(_ url: URL, headers: [String:String], path: URL, maxSize: Int64,
+                                 onResponse: (@Sendable (Int, Int64) -> Void)?,
                                  progress: (@Sendable (UpdateDownloadProgress) -> Void)?) async throws {
         guard url.scheme == "https", url.user == nil, url.password == nil else { throw URLError(.badURL) }
         let fm = FileManager.default
@@ -26,7 +27,7 @@ extension AppUpdateService {
             cfg.timeoutIntervalForResource = 1800
             let result = try await Self.downloadResumableSegment(url: url, partUrl: path,
                 existingBytes: Self.fileByteSize(at: path), configuration: cfg, headers: headers, limit: maxSize,
-                requestTimeout: 25, stallTimeout: 20, onProgress: progress)
+                requestTimeout: 25, stallTimeout: 20, onResponse: onResponse, onProgress: progress)
             switch result {
             case .completed(let written, let total):
                 if total <= 0 || written >= total { return }
@@ -44,7 +45,18 @@ extension AppUpdateService {
                                passes: DevicePasses = .shared, githubOnly: Bool = false,
                                onChannel: (@Sendable (String) -> Void)? = nil,
                                onProgress: (@Sendable (UpdateDownloadProgress) -> Void)? = nil) async throws -> URL {
+        try await downloadRouted(release, to: directory, storage: storage, passes: passes,
+                                 githubOnly: githubOnly, onChannel: onChannel, onProgress: onProgress)
+    }
+
+    func downloadRouted(_ release: AppUpdateRelease, to directory: URL, storage: IOSStorageManager,
+                        passes: DevicePasses, githubOnly: Bool, strict: Bool = false,
+                        onResponse: (@Sendable (Int, Int64) -> Void)? = nil,
+                        testProgress: (@Sendable (String) -> Void)? = nil,
+                        onChannel: (@Sendable (String) -> Void)?,
+                        onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?) async throws -> URL {
         guard let route = release.channels else {
+            if strict { throw MarcoError.invalidFormat("测试清单缺少通道") }
             return try await downloadVerifiedIpa(release: release, destinationDirectory: directory, onProgress: onProgress)
         }
         let sha = release.sha256
@@ -60,14 +72,14 @@ extension AppUpdateService {
         func valid(_ url: URL) -> Bool {
             Self.fileByteSize(at: url) == route.size && (try? Self.verifySha256(fileUrl: url, expectedHex: sha)) == true
         }
-        if valid(final) { return final }
+        if testProgress == nil && valid(final) { return final }
         if !githubOnly {
             if let sponsor = route.sponsorUrl, Self.isTrustedAssetUrl(sponsor), sponsor.host == "marcotv.wlj9919.top",
                sponsor.path == "/movie/api/ota-download", let headers = try? passes.sponsorHeaders() {
                 onChannel?("正在使用赞助者免转存加速…")
                 do {
                     if !valid(part) {
-                        try await acceleratedFile(sponsor, headers: headers, path: part, maxSize: route.size, progress: onProgress)
+                        try await acceleratedFile(sponsor, headers: headers, path: part, maxSize: route.size, onResponse: onResponse, progress: onProgress)
                     }
                     try Task.checkCancellation()
                     if valid(part) {
@@ -76,33 +88,46 @@ extension AppUpdateService {
                         return final
                     }
                     try? fm.removeItem(at: part)
-                } catch { try Task.checkCancellation() }
+                    throw MarcoError.invalidFormat("直连包大小或摘要错误")
+                } catch {
+                    try Task.checkCancellation()
+                    if strict { throw error }
+                    testProgress?("直连未成功，继续尝试其他来源")
+                }
             }
             for share in route.panShares where share.entry == route.file {
                 try Task.checkCancellation()
                 let credential = storage.netdiskCredential(for: share.provider)
                 guard NetdiskSessionValidator.isUsable(driveKey: share.provider, credential: credential) else { continue }
                 onChannel?(share.provider == "quark" ? "正在使用夸克网盘极速更新…" : "正在使用百度网盘极速更新…")
-                let transfer = PanUpdateTransfer(share: share, credential: credential, storage: storage, configuration: session.configuration)
+                let transfer = PanUpdateTransfer(share: share, credential: credential, storage: storage, configuration: session.configuration,
+                                                 testProgress: testProgress)
                 let zip = directory.appendingPathComponent(".\(route.file).\(sha.prefix(12)).\(share.provider).zip.part")
                 do {
                     let result = try await transfer.transfer()
                     try await acceleratedFile(result.url, headers: result.policy.headers(for: result.url), path: zip,
-                                              maxSize: route.size + 2_097_152, progress: onProgress)
+                                              maxSize: route.size + 2_097_152, onResponse: onResponse, progress: onProgress)
                     defer { try? fm.removeItem(at: zip) }
                     onChannel?("正在解包并校验 SHA-256…")
                     try StoredIPA.extract(zip, to: final, file: route.file, size: route.size, digest: sha)
                     try? fm.removeItem(at: part)
                     await transfer.pruneVerified()
                     return final
-                } catch { try Task.checkCancellation() }
+                } catch {
+                    try Task.checkCancellation()
+                    if strict { throw error }
+                    testProgress?("网盘未成功，继续尝试其他来源")
+                }
             }
+            if strict { throw MarcoError.invalidFormat("指定通道不可用，请检查登录状态或密钥") }
         }
         try Task.checkCancellation()
         onChannel?("正在使用 GitHub 备用源…")
         var fallback = release
         if let gh = route.githubUrl { fallback.downloadUrl = gh.absoluteString }
         return try await downloadVerifiedIpa(release: fallback, destinationDirectory: directory,
-                                             preferIos14: compat, onProgress: onProgress)
+                                             preferIos14: compat, maxRetries: 6, requestTimeoutSeconds: 35,
+                                             stallTimeoutSeconds: 25, retryBaseDelaySeconds: 1,
+                                             onResponse: onResponse, onProgress: onProgress)
     }
 }

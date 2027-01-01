@@ -935,6 +935,7 @@ public final class AppUpdateService: @unchecked Sendable {
         requestTimeoutSeconds: TimeInterval,
         stallTimeoutSeconds: TimeInterval,
         retryBaseDelaySeconds: TimeInterval,
+        onResponse: (@Sendable (Int, Int64) -> Void)? = nil,
         onProgress: (@Sendable (UpdateDownloadProgress) -> Void)? = nil
     ) async throws -> URL {
         let candidateUrls = Self.candidateDownloadUrls(for: release, preferIos14: preferIos14)
@@ -1025,6 +1026,7 @@ public final class AppUpdateService: @unchecked Sendable {
                         limit: release.channels?.size,
                         requestTimeout: max(0.2, requestTimeoutSeconds),
                         stallTimeout: max(0.2, stallTimeoutSeconds),
+                        onResponse: onResponse,
                         onProgress: onProgress
                     )
                 } catch is CancellationError {
@@ -1170,6 +1172,7 @@ public final class AppUpdateService: @unchecked Sendable {
         private let limit: Int64?
         private let requestTimeout: TimeInterval
         private let stallTimeout: TimeInterval
+        private let onResponse: (@Sendable (Int, Int64) -> Void)?
         private let onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?
 
         private var dataTask: URLSessionDataTask?
@@ -1198,6 +1201,7 @@ public final class AppUpdateService: @unchecked Sendable {
             existingBytes: Int64,
             requestTimeout: TimeInterval,
             stallTimeout: TimeInterval,
+            onResponse: (@Sendable (Int, Int64) -> Void)?,
             onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?
         ) {
             self.limit = limit
@@ -1207,6 +1211,7 @@ public final class AppUpdateService: @unchecked Sendable {
             self.requestRangeHeader = existingBytes > 0 ? "bytes=\(existingBytes)-" : nil
             self.requestTimeout = requestTimeout
             self.stallTimeout = stallTimeout
+            self.onResponse = onResponse
             self.onProgress = onProgress
             super.init()
         }
@@ -1363,6 +1368,7 @@ public final class AppUpdateService: @unchecked Sendable {
             }
 
             let code = http.statusCode
+            onResponse?(code, existingBytes)
             if code == 416 {
                 lock.lock()
                 received416 = true
@@ -1658,6 +1664,7 @@ public final class AppUpdateService: @unchecked Sendable {
         limit: Int64? = nil,
         requestTimeout: TimeInterval,
         stallTimeout: TimeInterval,
+        onResponse: (@Sendable (Int, Int64) -> Void)? = nil,
         onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?
     ) async throws -> SegmentDownloadOutcome {
         try Task.checkCancellation()
@@ -1678,6 +1685,7 @@ public final class AppUpdateService: @unchecked Sendable {
             existingBytes: existingBytes,
             requestTimeout: requestTimeout,
             stallTimeout: stallTimeout,
+            onResponse: onResponse,
             onProgress: onProgress
         )
         let downloadSession = URLSession(configuration: configuration, delegate: bridge, delegateQueue: nil)

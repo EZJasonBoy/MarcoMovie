@@ -9643,11 +9643,8 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
     )
     var onDriveTap: ((UIView) -> Void)?
     var onSponsorTap: ((UIView) -> Void)?
-    var onGithubTap: ((UIView) -> Void)?
     var onPrimaryTrollStoreTap: ((UIView) -> Void)?
     var onEsignShareTap: ((UIView) -> Void)?
-    var onSaveLocalTap: ((UIView) -> Void)?
-    var onBrowserDownloadTap: (() -> Void)?
     var onCheckUpdatesTap: (() -> Void)?
     var onCancelTap: (() -> Void)?
     var onViewFullNotesTap: (() -> Void)?
@@ -9670,9 +9667,6 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
     private let sponsorButton = SoftwareUpdateMiniActionTile()
     private let installButton = SoftwareUpdateMiniActionTile()
     private let shareButton = SoftwareUpdateMiniActionTile()
-    private let saveButton = UIButton(type: .system)
-    private let moreButton = UIButton(type: .system)
-    private let downloadRow = UIStackView()
     private let cancelButton = UIButton(type: .system)
     private let checkButton = UIButton(type: .system)
 
@@ -9788,7 +9782,7 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         notesContainer.isHidden = true
         notesContainer.addTarget(self, action: #selector(handleViewFullNotes), for: .touchUpInside)
 
-        notesHeaderLabel.text = "更新亮点"
+        notesHeaderLabel.text = "更新摘要"
         notesHeaderLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         notesHeaderLabel.textColor = MarcoColors.primaryText
 
@@ -9829,30 +9823,6 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         installButton.configure(symbol: "arrow.down.app.fill", title: "用巨魔安装", primary: true)
         shareButton.configure(symbol: "square.and.arrow.up", title: "导入轻松签", primary: false)
 
-        saveButton.accessibilityIdentifier = "marco.settings.software_update.save_local"
-        saveButton.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        saveButton.titleLabel?.adjustsFontForContentSizeCategory = true
-        saveButton.titleLabel?.numberOfLines = 0
-        saveButton.addTarget(self, action: #selector(handleSaveLocal), for: .touchUpInside)
-        moreButton.accessibilityIdentifier = "marco.update.more"
-        moreButton.accessibilityLabel = "更多下载方式"
-        moreButton.setImage(UIImage(systemName: "ellipsis.circle"), for: .normal)
-        moreButton.showsMenuAsPrimaryAction = true
-        moreButton.menu = UIMenu(children: [
-            UIAction(title: "使用 GitHub 备用源直接下载", image: UIImage(systemName: "arrow.down.circle")) { [weak self] _ in
-                guard let self else { return }
-                self.onGithubTap?(self.moreButton)
-            },
-            UIAction(title: "在浏览器中打开", image: UIImage(systemName: "safari")) { [weak self] _ in
-                self?.onBrowserDownloadTap?()
-            }
-        ])
-        downloadRow.axis = .horizontal
-        downloadRow.spacing = 8
-        downloadRow.addArrangedSubview(saveButton)
-        downloadRow.addArrangedSubview(moreButton)
-        moreButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
-
         // Cancel Pill Button (when checking / downloading)
         cancelButton.setTitle(" 取消操作", for: .normal)
         cancelButton.setTitleColor(MarcoColors.destructive, for: .normal)
@@ -9887,15 +9857,14 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         mainStack.addArrangedSubview(headerRow)
         mainStack.addArrangedSubview(progressView)
         mainStack.addArrangedSubview(statusLabel)
+        mainStack.addArrangedSubview(notesContainer)
         mainStack.addArrangedSubview(driveButton)
         mainStack.addArrangedSubview(sponsorButton)
         mainStack.addArrangedSubview(installButton)
         mainStack.addArrangedSubview(shareButton)
-        mainStack.addArrangedSubview(downloadRow)
         mainStack.addArrangedSubview(cancelButton)
         mainStack.addArrangedSubview(checkButton)
-        mainStack.addArrangedSubview(notesContainer)
-        for control in [driveButton, sponsorButton, installButton, shareButton, downloadRow, cancelButton, checkButton] as [UIView] {
+        for control in [driveButton, sponsorButton, installButton, shareButton, cancelButton, checkButton] as [UIView] {
             let touchHeight = control.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
             touchHeight.priority = .defaultHigh
             touchHeight.isActive = true
@@ -9938,7 +9907,6 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
     @objc private func handleSponsor() { onSponsorTap?(sponsorButton) }
     @objc private func handlePrimaryTrollStore() { onPrimaryTrollStoreTap?(installButton) }
     @objc private func handleEsignShare() { onEsignShareTap?(shareButton) }
-    @objc private func handleSaveLocal() { onSaveLocalTap?(saveButton) }
     @objc private func handleCheckUpdates() { onCheckUpdatesTap?() }
     @objc private func handleCancel() { onCancelTap?() }
     @objc private func handleViewFullNotes() { onViewFullNotesTap?() }
@@ -9963,7 +9931,6 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         isUpToDate: Bool,
         hasDownloadableRelease: Bool,
         hasSavedLocalIpa: Bool,
-        driveTitle: String,
         driveStatus: String,
         sponsorStatus: String,
         prefersSponsor: Bool,
@@ -10037,20 +10004,20 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         }
 
         let ready = hasSavedLocalIpa && hasDownloadableRelease
-        driveButton.configure(symbol: "icloud.and.arrow.down", title: driveTitle,
-                              detail: driveStatus, primary: hasDownloadableRelease && !prefersSponsor)
-        sponsorButton.configure(symbol: "key.fill", title: "赞助者直连",
-                                detail: sponsorStatus, primary: hasDownloadableRelease && prefersSponsor)
+        driveButton.configure(symbol: "icloud.and.arrow.down", title: "普通更新",
+                              detail: "需扫码登录网盘进行拉取新版本进行更新覆盖",
+                              primary: hasDownloadableRelease && !prefersSponsor)
+        sponsorButton.configure(symbol: "bolt.fill", title: "极速通道",
+                                detail: "赞助捐赠专属镜像站托管渠道",
+                                primary: hasDownloadableRelease && prefersSponsor)
+        driveButton.accessibilityValue = driveStatus
+        sponsorButton.accessibilityValue = sponsorStatus
         driveButton.isHidden = isBusy || ready
         sponsorButton.isHidden = isBusy || ready
         installButton.isHidden = isBusy || !ready
         shareButton.isHidden = isBusy || !ready
-        saveButton.setTitle(ready ? " 重新校验本地 IPA" : " 自动下载到本机", for: .normal)
-        saveButton.setImage(UIImage(systemName: ready ? "checkmark.shield" : "arrow.down.doc"), for: .normal)
-        downloadRow.isHidden = isBusy || !hasDownloadableRelease
-        moreButton.isHidden = ready
         cancelButton.isHidden = !isBusy
-        checkButton.isHidden = isBusy || hasDownloadableRelease
+        checkButton.isHidden = isBusy || hasDownloadableRelease || isUpToDate
     }
 
     func updateLiveDownloadProgress(_ progress: Float, statusText: String, statusTone: StatusTone = .normal) {
@@ -10085,12 +10052,24 @@ private final class SoftwareUpdateMiniActionTile: UIButton {
             #endif
             config.title = title
             config.subtitle = detail
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes
+                result.font = UIFont.preferredFont(forTextStyle: .headline)
+                return result
+            }
+            config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes
+                result.font = UIFont.preferredFont(forTextStyle: .caption1)
+                result.foregroundColor = primary ? UIColor.white.withAlphaComponent(0.95) : .secondaryLabel
+                return result
+            }
+            config.subtitleLineBreakMode = .byWordWrapping
             config.titleAlignment = .leading
             config.titlePadding = 3
             config.image = icon
             config.imagePadding = 12
-            config.cornerStyle = .capsule
-            config.contentInsets = NSDirectionalEdgeInsets(top: 11, leading: 20, bottom: 11, trailing: 20)
+            config.cornerStyle = detail == nil ? .capsule : .large
+            config.contentInsets = NSDirectionalEdgeInsets(top: 13, leading: 16, bottom: 13, trailing: 16)
             config.baseForegroundColor = primary ? .white : .label
             if primary { config.baseBackgroundColor = MarcoColors.accentTint }
             configuration = config
@@ -10101,14 +10080,24 @@ private final class SoftwareUpdateMiniActionTile: UIButton {
             setTitleColor(primary ? .white : .label, for: .normal)
             titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
             titleLabel?.numberOfLines = 0
-            titleLabel?.textAlignment = .center
+            titleLabel?.textAlignment = detail == nil ? .center : .left
+            contentHorizontalAlignment = detail == nil ? .center : .leading
+            titleLabel?.lineBreakMode = .byWordWrapping
             setImage(icon, for: .normal)
-            setTitle("  " + title + (detail.map { "\n" + $0 } ?? ""), for: .normal)
+            let text = NSMutableAttributedString(string: "  " + title, attributes: [
+                .font: UIFont.preferredFont(forTextStyle: .headline),
+                .foregroundColor: primary ? UIColor.white : UIColor.label])
+            if let detail {
+                text.append(NSAttributedString(string: "\n  " + detail, attributes: [
+                    .font: UIFont.preferredFont(forTextStyle: .caption1),
+                    .foregroundColor: primary ? UIColor.white : UIColor.secondaryLabel]))
+            }
+            setAttributedTitle(text, for: .normal)
             contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
             applyContinuousCorners(18)
         }
         accessibilityLabel = title
-        accessibilityValue = detail
+        accessibilityHint = detail
     }
 }
 
@@ -10262,6 +10251,54 @@ private final class AboutUtilityTileControl: UIControl {
                 self.alpha = self.isHighlighted ? 0.80 : 1.0
             }
         }
+    }
+}
+
+extension MarcoBaseSettingsTableController {
+    func presentUpdateLogin(_ provider: NetdiskProvider, client: UpdateDriveLoginViewController.Client,
+                            onLogin: @escaping () -> Void) {
+        let key = provider.rawValue
+        let storage = store.storage
+        let privateSpace = storage.isPrivateSpaceActive
+        let login = UpdateDriveLoginViewController(provider: provider, client: client, save: { value in
+            guard storage.isPrivateSpaceActive == privateSpace else { throw MarcoError.cancelled }
+            try storage.setNetdiskCredential(value, for: key)
+        }, onSuccess: { [weak self] in
+            guard let self, self.viewIfLoaded?.window != nil, storage.isPrivateSpaceActive == privateSpace else { return }
+            self.store.syncAllNetdiskCredentials()
+            onLogin()
+        })
+        let sheet = MarcoModalPresenter.present(login, from: self, options: MarcoModalOptions(
+            detents: [.medium, .large], preferredFormSheetSize: CGSize(width: 400, height: 458),
+            wrapInNavigationController: true))
+        // A locally themed settings window can differ from the saved app preference.
+        // Inherit live changes unless this particular page overrides the window.
+        let pageStyle = traitCollection.userInterfaceStyle
+        sheet.overrideUserInterfaceStyle = view.window?.traitCollection.userInterfaceStyle == pageStyle ? .unspecified : pageStyle
+    }
+
+    func sponsorDialog() {
+        let alert = UIAlertController(title: "赞助者免转存加速密钥", message: "仅保存在本机。首次直连时由服务端核对设备名额。", preferredStyle: .alert)
+        alert.addTextField { f in
+            f.placeholder = "MMSPON1.…"
+            f.isSecureTextEntry = true
+            f.autocorrectionType = .no
+            f.autocapitalizationType = .none
+        }
+        func update(_ code: String?) {
+            do {
+                if let code { try DevicePasses.shared.activate(code) }
+                else { try DevicePasses.shared.clearSponsor() }
+                self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
+            } catch { self.showMessage(title: "配置失败", message: error.localizedDescription) }
+        }
+        alert.addAction(UIAlertAction(title: "粘贴并验证", style: .default) { _ in update(UIPasteboard.general.string ?? "") })
+        alert.addAction(UIAlertAction(title: "验证输入", style: .default) { [weak alert] _ in update(alert?.textFields?.first?.text ?? "") })
+        if DevicePasses.shared.hasStoredSponsor {
+            alert.addAction(UIAlertAction(title: "清除密钥", style: .destructive) { _ in update(nil) })
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
     }
 }
 
@@ -10429,14 +10466,40 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 {
             if savedIpaUrl != nil { return "安装包已存到「文件 → Marco Movie → Updates」。" }
-            return "自动下载依次尝试赞助者直连、已登录网盘和 GitHub。安装包保存至「文件 → Marco Movie → Updates」，支持断点续传与 SHA-256 校验。"
+            return "支持断点续传。校验通过后可选择安装方式。"
         }
         return "GPL-3.0 开源本地客户端声明：本应用不内置、不提供、不托管任何影视内容或片源。"
     }
 
-    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { 1 }
+    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        #if MARCO_OTA_TEST
+        if section == 1 { return 2 }
+        #endif
+        return 1
+    }
+
+    #if MARCO_OTA_TEST
+    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath == IndexPath(row: 1, section: 1), !isDownloading else { return }
+        let lab = UpdateLabViewController(pageTitle: "更新通道测试", store: store)
+        navigationController?.pushViewController(lab, animated: true)
+    }
+    #endif
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        #if MARCO_OTA_TEST
+        if indexPath == IndexPath(row: 1, section: 1) {
+            let lab = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            lab.accessibilityIdentifier = "marco.update.lab"
+            lab.imageView?.image = UIImage(systemName: "stethoscope")
+            lab.textLabel?.text = "更新通道测试"
+            lab.detailTextLabel?.text = "仅测试版 · 下载并校验，不安装"
+            lab.detailTextLabel?.textColor = .secondaryLabel
+            lab.accessoryType = .disclosureIndicator
+            return lab
+        }
+        #endif
         if indexPath.section == 0 {
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier,
@@ -10445,7 +10508,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             configureSummaryCell(cell)
             cell.onDriveTap = { [weak self] source in self?.showDriveOptions(source: source) }
             cell.onSponsorTap = { [weak self] source in self?.showSponsorOptions(source: source) }
-            cell.onGithubTap = { [weak self] source in self?.startVerifiedIpaDownload(sourceView: source, githubOnly: true) }
             cell.onPrimaryTrollStoreTap = { [weak self] src in
                 MarcoHaptics.selection()
                 self?.handleInstallWithTrollStore(sourceView: src)
@@ -10453,21 +10515,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             cell.onEsignShareTap = { [weak self] src in
                 MarcoHaptics.selection()
                 self?.handleImportIntoSigningTool(sourceView: src)
-            }
-            cell.onSaveLocalTap = { [weak self] src in
-                guard let self else { return }
-                MarcoHaptics.selection()
-                if let file = self.savedIpaUrl, let release = self.fetchedRelease {
-                    self.recheckLocalPackage(file, release: release)
-                } else {
-                    self.startVerifiedIpaDownload(sourceView: src)
-                }
-            }
-            cell.onBrowserDownloadTap = { [weak self] in
-                MarcoHaptics.selection()
-                if let raw = self?.fetchedRelease?.downloadUrl, let url = URL(string: raw) {
-                    self?.openExternalUrlOrCopy(url)
-                }
             }
             cell.onCheckUpdatesTap = { [weak self] in
                 MarcoHaptics.selection()
@@ -10525,7 +10572,10 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private func showDriveOptions(source: UIView) {
         guard !isBusy else { return }
         let logged = loggedDrives
-        if updateProviders == ["quark"], !logged.contains("quark") {
+        let legacy = hasDownloadableRelease && !updateProviders.contains {
+            fetchedRelease?.channels?.selectingDrive($0) != nil
+        }
+        if !legacy, updateProviders == ["quark"], !logged.contains("quark") {
             scanDrive("quark")
             return
         }
@@ -10534,12 +10584,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         let message: String
         if !available.isEmpty {
             message = "转存至 /MarcoMovie更新包，校验成功后清理该目录中的旧版 iOS 更新包。网盘不可用时将尝试 GitHub。"
+        } else if legacy {
+            message = "此版本未提供网盘包，可使用 GitHub 备用源。"
         } else if !logged.isEmpty {
             message = "当前版本暂无可用的网盘更新包，已登录的账号可在下次更新时使用。"
         } else {
             message = "请选择要登录的网盘。"
         }
-        let alert = UIAlertController(title: fetchedRelease?.channels?.title ?? "夸克网盘极速更新", message: message, preferredStyle: .actionSheet)
+        let alert = UIAlertController(title: "普通更新", message: message, preferredStyle: .actionSheet)
         for key in available {
             let name = key == "quark" ? "夸克" : "百度"
             alert.addAction(UIAlertAction(title: "使用\(name)下载到本机", style: .default) { [weak self, weak source] _ in
@@ -10550,33 +10602,25 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             alert.addAction(UIAlertAction(title: "重新检查更新", style: .default) { [weak self] _ in self?.checkUpdatesNow() })
         }
         addScanActions(alert)
+        if canDownload {
+            alert.addAction(UIAlertAction(title: "使用 GitHub 备用源直接下载", style: .default) { [weak self, weak source] _ in
+                self?.startVerifiedIpaDownload(sourceView: source, githubOnly: true)
+            })
+        }
         showUpdateSheet(alert, source: source)
     }
 
     private func scanDrive(_ key: String, resume: Bool = false) {
         guard let provider = NetdiskProvider(rawValue: key), updateProviders.contains(key),
               !isDownloading, provider == .quark || provider == .baidu else { return }
-        let storage = store.storage
-        let privateSpace = storage.isPrivateSpaceActive
         let originalRelease = fetchedRelease
-        let login = UpdateDriveLoginViewController(provider: provider, client: updateLoginClient, save: { value in
-            guard storage.isPrivateSpaceActive == privateSpace else { throw MarcoError.cancelled }
-            try storage.setNetdiskCredential(value, for: key)
-        }, onSuccess: { [weak self] in
-            guard let self, self.viewIfLoaded?.window != nil, storage.isPrivateSpaceActive == privateSpace else { return }
-            self.store.syncAllNetdiskCredentials()
+        presentUpdateLogin(provider, client: updateLoginClient) { [weak self] in
+            guard let self else { return }
             self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
             guard resume, !self.isBusy, self.fetchedRelease == originalRelease, self.loggedDrives.contains(key) else { return }
             let source = self.tableView.cellForRow(at: IndexPath(row: 0, section: 0))
             self.startVerifiedIpaDownload(sourceView: source, drive: key)
-        })
-        let sheet = MarcoModalPresenter.present(login, from: self, options: MarcoModalOptions(
-            detents: [.medium, .large], preferredFormSheetSize: CGSize(width: 400, height: 458),
-            wrapInNavigationController: true))
-        // A locally themed settings window can differ from the saved app preference.
-        // Inherit live changes unless this particular page overrides the window.
-        let pageStyle = traitCollection.userInterfaceStyle
-        sheet.overrideUserInterfaceStyle = view.window?.traitCollection.userInterfaceStyle == pageStyle ? .unspecified : pageStyle
+        }
     }
 
     private func addScanActions(_ alert: UIAlertController, resume: Bool = false) {
@@ -10587,7 +10631,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             if logged.contains(provider) {
                 title = provider == "quark" ? "重新扫码登录夸克" : "重新扫码登录百度网盘"
             } else {
-                title = provider == "quark" ? "扫码登录夸克网盘极速更新（推荐）" : "扫码登录百度网盘"
+                title = provider == "quark" ? "扫码登录夸克网盘（推荐）" : "扫码登录百度网盘"
             }
             alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 self?.scanDrive(provider, resume: resume)
@@ -10615,7 +10659,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         guard DevicePasses.shared.currentSponsor != nil else { sponsorDialog(); return }
         let available = hasDownloadableRelease && fetchedRelease?.channels?.offersSponsor == true
         let info = available ? "直连失败时将尝试已登录网盘和 GitHub。" : "当前版本暂无可用的直连包。"
-        let alert = UIAlertController(title: "赞助者直连", message: sponsorSummary + "\n" + info, preferredStyle: .actionSheet)
+        let alert = UIAlertController(title: "极速通道", message: sponsorSummary + "\n" + info, preferredStyle: .actionSheet)
         if available {
             alert.addAction(UIAlertAction(title: "直连下载到本机", style: .default) { [weak self, weak source] _ in
                 self?.startVerifiedIpaDownload(sourceView: source)
@@ -10623,30 +10667,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         }
         alert.addAction(UIAlertAction(title: "管理加速密钥", style: .default) { [weak self] _ in self?.sponsorDialog() })
         showUpdateSheet(alert, source: source)
-    }
-
-    private func sponsorDialog() {
-        let alert = UIAlertController(title: "赞助者免转存加速密钥", message: "仅保存在本机。首次直连时由服务端核对设备名额。", preferredStyle: .alert)
-        alert.addTextField { f in
-            f.placeholder = "MMSPON1.…"
-            f.isSecureTextEntry = true
-            f.autocorrectionType = .no
-            f.autocapitalizationType = .none
-        }
-        func update(_ code: String?) {
-            do {
-                if let code { try DevicePasses.shared.activate(code) }
-                else { try DevicePasses.shared.clearSponsor() }
-                self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
-            } catch { self.showMessage(title: "配置失败", message: error.localizedDescription) }
-        }
-        alert.addAction(UIAlertAction(title: "粘贴并验证", style: .default) { _ in update(UIPasteboard.general.string ?? "") })
-        alert.addAction(UIAlertAction(title: "验证输入", style: .default) { [weak alert] _ in update(alert?.textFields?.first?.text ?? "") })
-        if DevicePasses.shared.hasStoredSponsor {
-            alert.addAction(UIAlertAction(title: "清除密钥", style: .destructive) { _ in update(nil) })
-        }
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        present(alert, animated: true)
     }
 
     private func configureSummaryCell(_ cell: SoftwareUpdateSummaryCell) {
@@ -10662,7 +10682,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         let isUpToDate = (fetchedRelation == .upToDate || fetchedRelation == .aheadOfChannel)
 
         if isChecking {
-            title = savedIpaUrl == nil ? "正在检查软件更新…" : "正在校验本地安装包…"
+            title = "正在检查软件更新…"
             meta = "当前 v\(curVer) (\(curBuild))"
         } else if let release = fetchedRelease {
             let remoteLabel = formattedRemoteVersion(release)
@@ -10693,7 +10713,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             isUpToDate: isUpToDate,
             hasDownloadableRelease: hasDownloadableRelease,
             hasSavedLocalIpa: savedIpaUrl.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
-            driveTitle: fetchedRelease?.channels?.title ?? "夸克网盘极速更新",
             driveStatus: driveStatus,
             sponsorStatus: sponsorSummary,
             prefersSponsor: sponsorReady,
@@ -10811,31 +10830,6 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             return
         }
         resetMissingPackage()
-    }
-
-    private func recheckLocalPackage(_ file: URL, release: AppUpdateRelease) {
-        guard !isBusy else { return }
-        isChecking = true
-        statusTone = .normal
-        statusText = "正在核对文件大小与 SHA-256…"
-        updateNavigationRefreshButton()
-        tableView.reloadSections(IndexSet(integer: 0), with: .none)
-        activeTask = Task { [weak self] in
-            let valid = await Task.detached(priority: .userInitiated) { () -> Bool in
-                if let expected = release.channels?.size {
-                    guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                          Int64(size) == expected else { return false }
-                }
-                return (try? AppUpdateService.verifySha256(fileUrl: file, expectedHex: release.sha256)) == true
-            }.value
-            guard let self, !Task.isCancelled else { return }
-            self.isChecking = false
-            if !valid { self.savedIpaUrl = nil }
-            self.statusTone = valid ? .success : .error
-            self.statusText = valid ? "本地安装包校验通过。" : "本地安装包缺失或校验失败，请重新下载。"
-            self.updateNavigationRefreshButton()
-            self.tableView.reloadSections(IndexSet(integer: 0), with: .none)
-        }
     }
 
     private func resetMissingPackage() {

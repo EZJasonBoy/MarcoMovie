@@ -370,4 +370,134 @@ final class SponsorAndPanOtaTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:output),ipa)
         await fulfillment(of:[called],timeout:2)
     }
+
+    #if SWIFT_PACKAGE && DEBUG
+    func testLabPinningAndShareValidation() throws {
+        for compat in [false, true] {
+            let lab = try UpdateLab(share: "https://pan.quark.cn/s/fixture", compat: compat)
+            XCTAssertEqual(lab.file, compat ? "MarcoMovie-0.9.4-ios14-unsigned.ipa" : "MarcoMovie-0.9.4-ios-unsigned.ipa")
+            XCTAssertEqual(lab.release.channels?.size, compat ? 70_962_087 : 68_403_460)
+            XCTAssertEqual(lab.release.sha256.count, 64)
+            XCTAssertTrue(lab.hasShare)
+            XCTAssertEqual(lab.release.channels?.sponsorUrl?.host, "marcotv.wlj9919.top")
+            XCTAssertEqual(lab.release.channels?.githubUrl?.host, "github.com")
+        }
+        XCTAssertFalse(try UpdateLab().hasShare)
+        for bad in ["https://pan.baidu.com/s/fixture", "http://pan.quark.cn/s/fixture", "https://pan.quark.cn:80/s/fixture"] {
+            XCTAssertThrowsError(try UpdateLab(share: bad))
+        }
+    }
+
+    func testLabStrictSponsorNoFallbackAndFullAutomaticRoute() async throws {
+        let lab = UpdateLab(fixture: try release())
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        try store.setNetdiskCredential("__pus=ios_test_signed_session_0123456", for: "quark")
+        let pass = try passes()
+        OTATransport.reply = { r in
+            XCTAssertEqual(r.url?.host, "marcotv.wlj9919.top")
+            return (403, [:], Data())
+        }
+        do {
+            _ = try await lab.run(.sponsor, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+            XCTFail("Strict direct test must stop after rejection")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("403")) }
+        OTATransport.reply = { [ipa] req in
+            if req.url?.host == "marcotv.wlj9919.top" { return (403, [:], Data()) }
+            XCTAssertNil(req.value(forHTTPHeaderField: "Authorization"))
+            if req.url?.host == "drive-pc.quark.cn" { return (403, [:], Data()) }
+            XCTAssertEqual(req.url?.host, "github.com")
+            XCTAssertNil(req.value(forHTTPHeaderField: "Cookie"))
+            return (200, [:], ipa)
+        }
+        let result = try await lab.run(.automatic, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+        XCTAssertTrue(result.contains("赞助镜像 → 夸克 → GitHub"), result)
+        OTATransport.reply = { [ipa] req in
+            XCTAssertEqual(req.url?.host, "marcotv.wlj9919.top")
+            return (200, [:], ipa)
+        }
+        let direct = try await lab.run(.sponsor, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+        XCTAssertEqual(direct, "赞助镜像 · 下载及校验通过")
+    }
+
+    func testLabQuarkChecksArchiveWithoutPruningAndNeverFallsBack() async throws {
+        let lab = UpdateLab(fixture: try release())
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        try store.setNetdiskCredential("__pus=ios_test_signed_session_0123456", for: "quark")
+        let archive = zip(file)
+        let local = dir.appendingPathComponent("archive.zip")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try archive.write(to: local)
+        try await lab.checkArchive(local)
+        let pass = try passes()
+        for corrupt in [false, true] {
+            OTATransport.reply = { r in
+                let u = r.url!
+                XCTAssertEqual(u.host, "drive-pc.quark.cn")
+                XCTAssertNil(r.value(forHTTPHeaderField: "Authorization"))
+                let body: Any
+                if u.path.hasSuffix("/token") { body = ["stoken":"s"] }
+                else if u.path.hasSuffix("/detail") { body = ["list":[["fid":"source","file_name":"MarcoMovie-1.2.3-ios-unsigned-ota.zip","share_fid_token":"t"]]] }
+                else if u.path.hasSuffix("/sort") {
+                    if u.query?.contains("pdir_fid=0") == true {
+                        body = ["list":[["fid":"test","dir":true,"file_name":"MarcoMovie更新测试"]]] as [String:Any]
+                    } else {
+                        XCTAssertTrue(u.query?.contains("pdir_fid=test") == true)
+                        body = ["list":[["fid":"old","file_name":"MarcoMovie-1.0.0-ios-unsigned-ota.zip"]]]
+                    }
+                } else if u.path.hasSuffix("/save") { body = ["save_as":["save_as_top_fids":["new"]]] }
+                else if u.path.hasSuffix("/download") { body = [["download_url":"https://drive-pc.quark.cn/archive"]] }
+                else if u.path == "/archive" { return (200,[:],corrupt ? Data("bad".utf8) : archive) }
+                else { XCTFail("Unexpected request \(u.path)"); throw URLError(.badURL) }
+                return (200,[:],try JSONSerialization.data(withJSONObject:["data":body,"code":0,"status":200] as [String:Any]))
+            }
+            do {
+                let result = try await lab.run(.drive, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+                XCTAssertFalse(corrupt)
+                XCTAssertEqual(result, "夸克 · 下载及校验通过")
+            } catch {
+                if !corrupt { throw error }
+                XCTAssertTrue(error.localizedDescription.contains("SHA-256"))
+            }
+        }
+    }
+
+    func testLabGithubRealRangeRequiredAndNoCacheReuse() async throws {
+        let lab = UpdateLab(fixture: try release())
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        let pass = try passes()
+        let split = ipa.count / 2
+        for ignore in [false, true] {
+            OTATransport.reply = { [ipa] request in
+                XCTAssertEqual(request.url?.host, "github.com")
+                XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+                let range = request.value(forHTTPHeaderField: "Range")
+                if range == "bytes=0-\(split-1)" {
+                    return (206, ["Content-Range":"bytes 0-\(split-1)/\(ipa.count)"], Data(ipa.prefix(split)))
+                }
+                XCTAssertEqual(range, "bytes=\(split)-")
+                if ignore { return (200, [:], ipa) }
+                return (206, ["Content-Range":"bytes \(split)-\(ipa.count-1)/\(ipa.count)"], Data(ipa.dropFirst(split)))
+            }
+            do {
+                let result = try await lab.run(.resume, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+                XCTAssertFalse(ignore)
+                XCTAssertTrue(result.contains("续传及校验通过"))
+            } catch {
+                if !ignore { throw error }
+                XCTAssertTrue(error.localizedDescription.contains("未完成续传"))
+            }
+        }
+        let calls = expectation(description: "each run uses an empty directory")
+        calls.expectedFulfillmentCount = 2
+        OTATransport.reply = { [ipa] r in
+            XCTAssertNil(r.value(forHTTPHeaderField: "Range"))
+            calls.fulfill()
+            return (200,[:],ipa)
+        }
+        for _ in 0..<2 {
+            _ = try await lab.run(.github, service: service, storage: store, passes: pass, event: {_ in}, progress: {_ in})
+        }
+        await fulfillment(of: [calls], timeout: 2)
+    }
+    #endif
 }

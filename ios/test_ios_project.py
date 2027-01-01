@@ -277,6 +277,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         fitting = prepare_ios._buddy_fitting_test()
         info = plistlib.loads((prepare_ios.RUNNER_DIR / "Info.plist").read_bytes())
         self.assertEqual(info.get("MarcoBuddyFittingTest", False), fitting)
+        self.assertEqual(info.get("MarcoOTATest", False), fitting)
         pbx = plistlib.loads((prepare_ios.XCODEPROJ_DIR / "project.pbxproj").read_bytes())
         configs = [item for item in pbx["objects"].values()
                    if "SWIFT_ACTIVE_COMPILATION_CONDITIONS" in item.get("buildSettings", {})]
@@ -284,6 +285,21 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for config in configs:
             conditions = config["buildSettings"]["SWIFT_ACTIVE_COMPILATION_CONDITIONS"]
             self.assertEqual("MARCO_BUDDY_FITTING_TEST" in conditions, fitting)
+            self.assertEqual("MARCO_OTA_TEST" in conditions, fitting)
+
+    def test_ota_actions_summary_and_lab_isolation(self):
+        settings = IOS_DIR / "Sources/MarcoMovieIOS/Features/Settings"
+        detail = (settings / "SettingsDetailViewControllers.swift").read_text(encoding="utf-8")
+        self.assertLess(detail.index("mainStack.addArrangedSubview(notesContainer)"),
+                        detail.index("mainStack.addArrangedSubview(driveButton)"))
+        for text in ("普通更新", "需扫码登录网盘进行拉取新版本进行更新覆盖", "极速通道", "赞助捐赠专属镜像站托管渠道"):
+            self.assertIn(text, detail)
+        for text in ("marco.update.more", "marco.settings.software_update.save_local", "自动下载到本机"):
+            self.assertNotIn(text, detail)
+        screen = (settings / "UpdateLabViewController.swift").read_text(encoding="utf-8")
+        self.assertTrue(screen.splitlines()[1] == "#if MARCO_OTA_TEST")
+        for text in ("trollStoreInstallUrl", "launchTrollStore", "shareLocalIpaFile", "savedIpaUrl"):
+            self.assertNotIn(text, screen)
 
     def test_companion_vertices_are_linear_float4_for_scenekit(self) -> None:
         header = struct.pack("<BBHI", 2, 3, 3, 3)

@@ -14,6 +14,7 @@ final class PanUpdateTransfer {
     typealias Row = [String: Any]
     static let directory = "/MarcoMovie更新包"
     private let share: UpdateChannels.Share
+    private let testProgress: (@Sendable (String) -> Void)?
     private let session: URLSession
     private let library: PersonalNetdiskLibrary
     private let failed = MarcoError.networkFailure("网盘暂未返回可校验的更新包")
@@ -21,7 +22,9 @@ final class PanUpdateTransfer {
     private var stale = [String]()
     private var token = ""
     private var cookie: String { NetdiskService.formatCookieHeader(jar) }
-    init(share: UpdateChannels.Share, credential: String, storage: IOSStorageManager, configuration: URLSessionConfiguration) {
+    init(share: UpdateChannels.Share, credential: String, storage: IOSStorageManager, configuration: URLSessionConfiguration,
+         testProgress: (@Sendable (String) -> Void)? = nil) {
+        self.testProgress = testProgress
         self.share = share
         jar = NetdiskSessionValidator.parseCookiePairs(NetdiskSessionValidator.extractCookieHeader(
             driveKey: share.provider, credential: credential))
@@ -113,7 +116,7 @@ final class PanUpdateTransfer {
             if parent == "0" { parents += list.filter(directoryRow).map { str($0["fid"]) }.filter { !$0.isEmpty && $0 != "0" }.prefix(5) }
         }
         guard let item = candidate, !str(item["fid"]).isEmpty, !str(item["share_fid_token"]).isEmpty else { throw failed }
-        let folder = String(Self.directory.dropFirst())
+        let folder = testProgress == nil ? String(Self.directory.dropFirst()) : "MarcoMovie更新测试"
         let root = try await contents("0")
         var target = str(root.first { directoryRow($0) && str($0["file_name"]) == folder }?["fid"])
         if target.isEmpty {
@@ -125,6 +128,7 @@ final class PanUpdateTransfer {
         let filename = str(item["file_name"])
         let prior = before.first { !directoryRow($0) && str($0["file_name"]) == filename }
         var owned = str(prior?["fid"])
+        testProgress?(owned.isEmpty ? "正在转存到 /MarcoMovie更新测试" : "已找到同名转存包，复用网盘文件")
         if owned.isEmpty {
             var saved = try await request("/share/sharepage/save", body: [
                 "fid_list":[str(item["fid"])],"fid_token_list":[str(item["share_fid_token"])],
@@ -145,6 +149,7 @@ final class PanUpdateTransfer {
         guard !owned.isEmpty else { throw failed }
         stale = before.filter { !directoryRow($0) && Self.older(str($0["file_name"]), than: share.entry) }
             .map { str($0["fid"]) }.filter { !$0.isEmpty && $0 != owned }
+        testProgress?("正在获取夸克原文件下载地址")
         return try await library.resolveQuarkFile(cookie: cookie, fid: owned, archive: true)
     }
 
@@ -197,6 +202,7 @@ final class PanUpdateTransfer {
 
     // Commit remote housekeeping only after local integrity verification.
     func pruneVerified() async {
+        guard testProgress == nil else { return }
         guard !stale.isEmpty, !Task.isCancelled else { return }
         if share.provider == "quark" {
             _ = try? await request("/file/delete", body: ["action_type":2,"filelist":stale,"exclude_fids":[String]()])

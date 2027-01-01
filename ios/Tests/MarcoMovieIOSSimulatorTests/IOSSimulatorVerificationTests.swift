@@ -11290,7 +11290,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let nav = UINavigationController(rootViewController: update)
         let file = "MarcoMovie-1.2.3-ios-unsigned.ipa"
         let dummy = try XCTUnwrap(URL(string: "demo://fixture/" + file))
-        var release = AppUpdateRelease(version: "1.2.3", downloadUrl: dummy.absoluteString)
+        var release = AppUpdateRelease(version: "1.2.3",
+            releaseNotes: "- 调整软件更新页面布局\n- 优化网盘登录和断点续传", downloadUrl: dummy.absoluteString)
         release.channels = UpdateChannels(size: 100, file: file, sponsorUrl: nil, githubUrl: nil,
             panShares: [.init(provider: "quark", shareUrl: dummy, passcode: "", entry: file)])
         update.loadViewIfNeeded()
@@ -11314,11 +11315,20 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             return try XCTUnwrap(findView(accessibilityIdentifier: name, in: cell) as? UIButton, name)
         }
         let drive = try control("marco.update.drive")
-        XCTAssertEqual(drive.accessibilityLabel, "夸克网盘极速更新")
+        XCTAssertEqual(drive.accessibilityLabel, "普通更新")
+        XCTAssertEqual(drive.accessibilityHint, "需扫码登录网盘进行拉取新版本进行更新覆盖")
+        let fast = try control("marco.update.sponsor")
+        XCTAssertEqual(fast.accessibilityLabel, "极速通道")
+        XCTAssertEqual(fast.accessibilityHint, "赞助捐赠专属镜像站托管渠道")
+        let notes = try XCTUnwrap(findView(accessibilityIdentifier: "marco.settings.software_update.notes", in: update.view))
+        XCTAssertLessThan(notes.convert(notes.bounds, to: window).maxY, drive.convert(drive.bounds, to: window).minY)
+        XCTAssertGreaterThanOrEqual(drive.bounds.height, 44)
+        XCTAssertGreaterThanOrEqual(fast.bounds.height, 44)
         XCTAssertTrue(drive.accessibilityValue?.contains("未登录") == true)
         XCTAssertFalse(drive.isHidden)
         XCTAssertFalse(try control("marco.update.sponsor").isHidden)
-        XCTAssertEqual(try control("marco.update.more").menu?.children.count, 2)
+        XCTAssertNil(findView(accessibilityIdentifier: "marco.update.more", in: update.view))
+        XCTAssertNil(findView(accessibilityIdentifier: "marco.settings.software_update.save_local", in: update.view))
         XCTAssertTrue(try control("marco.settings.software_update.trollstore").isHidden)
         XCTAssertTrue(try control("marco.settings.software_update.esign_share").isHidden)
         try await captureWindow(window, filename: "\(prefix)_ota_sources.png", settleSeconds: 0.15)
@@ -11364,6 +11374,24 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertFalse(try control("marco.settings.software_update.trollstore").isHidden)
         XCTAssertFalse(try control("marco.settings.software_update.esign_share").isHidden)
         try await captureWindow(window, filename: "\(prefix)_ota_install.png", settleSeconds: 0.15)
+        #if MARCO_OTA_TEST
+        XCTAssertEqual(update.tableView.numberOfRows(inSection: 1), 2)
+        let entry = IndexPath(row: 1, section: 1)
+        update.tableView(update.tableView, didSelectRowAt: entry)
+        try await waitUntil { nav.topViewController is UpdateLabViewController && nav.transitionCoordinator == nil }
+        let lab = try XCTUnwrap(nav.topViewController as? UpdateLabViewController)
+        XCTAssertEqual(lab.tableView.numberOfRows(inSection: 2), 5)
+        try await captureWindow(window, filename: "\(prefix)_ota_lab.png", settleSeconds: 0.15)
+        lab.tableView(lab.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
+        try await waitUntil { lab.presentedViewController is UIAlertController && lab.presentedViewController?.isBeingPresented == false }
+        let shareSheet = try XCTUnwrap(lab.presentedViewController as? UIAlertController)
+        XCTAssertEqual(shareSheet.textFields?.count, 2)
+        lab.dismiss(animated: false)
+        nav.popViewController(animated: false)
+        XCTAssertTrue(nav.topViewController === update)
+        #else
+        XCTAssertEqual(update.tableView.numberOfRows(inSection: 1), 1)
+        #endif
     }
 
     func testSim35_FavoritesHistoryHubGeometryMineRowSyncViewingReportChartAndSwift6Isolation() async throws {
