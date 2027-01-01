@@ -372,6 +372,25 @@ final class SponsorAndPanOtaTests: XCTestCase {
     }
 
     #if SWIFT_PACKAGE && DEBUG
+    func testLabOfflineReplayUsesLocalZipAndIsolatedSessions() async throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let local = dir.appendingPathComponent("sample.zip")
+        for compat in [false, true] {
+            let lab = UpdateLab(fixture: try release(compat: compat))
+            let ready = expectation(description: "ZIP check and all five mocked paths")
+            ready.expectedFulfillmentCount = 6
+            try zip(lab.file).write(to: local)
+            try await lab.simulate(archive: local) { _ in ready.fulfill() }
+            await fulfillment(of: [ready], timeout: 2)
+            XCTAssertEqual(try Data(contentsOf: local), zip(lab.file))
+            try zip("../" + lab.file).write(to: local)
+            do {
+                try await lab.simulate(archive: local) { _ in XCTFail("Invalid ZIP cannot start replay") }
+                XCTFail("Unsafe entry was accepted")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("SHA-256")) }
+        }
+    }
+
     func testLabPinningAndShareValidation() throws {
         for compat in [false, true] {
             let lab = try UpdateLab(share: "https://pan.quark.cn/s/fixture", compat: compat)

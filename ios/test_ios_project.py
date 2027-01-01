@@ -298,6 +298,11 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertNotIn(text, detail)
         screen = (settings / "UpdateLabViewController.swift").read_text(encoding="utf-8")
         self.assertTrue(screen.splitlines()[1] == "#if MARCO_OTA_TEST")
+        self.assertIn("本机模拟全流程", screen)
+        replay = (IOS_DIR / "Sources/MarcoIOSCore/Services/UpdateLabReplay.swift").read_text(encoding="utf-8")
+        self.assertIn("config.protocolClasses = [ReplayProtocol.self]", replay)
+        for forbidden in ("URLProtocol.registerClass", "DevicePasses.shared", "URLSession.shared", "SystemKeychainStore"):
+            self.assertNotIn(forbidden, replay)
         for text in ("trollStoreInstallUrl", "launchTrollStore", "shareLocalIpaFile", "savedIpaUrl"):
             self.assertNotIn(text, screen)
 

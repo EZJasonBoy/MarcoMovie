@@ -11381,6 +11381,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         try await waitUntil { nav.topViewController is UpdateLabViewController && nav.transitionCoordinator == nil }
         let lab = try XCTUnwrap(nav.topViewController as? UpdateLabViewController)
         XCTAssertEqual(lab.tableView.numberOfRows(inSection: 2), 5)
+        let replay = lab.tableView(lab.tableView, cellForRowAt: IndexPath(row: 3, section: 0))
+        XCTAssertEqual(replay.textLabel?.text, "本机模拟全流程")
         try await captureWindow(window, filename: "\(prefix)_ota_lab.png", settleSeconds: 0.15)
         lab.tableView(lab.tableView, didSelectRowAt: IndexPath(row: 1, section: 0))
         try await waitUntil { lab.presentedViewController is UIAlertController && lab.presentedViewController?.isBeingPresented == false }

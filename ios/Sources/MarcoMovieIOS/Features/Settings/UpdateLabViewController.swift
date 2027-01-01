@@ -8,6 +8,7 @@ import MarcoIOSCore
 final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumentPickerDelegate {
     private var lab = try? UpdateLab()
     private var task: Task<Void, Never>?
+    private var simulateSelection = false
     private var attempt = UUID()
     private var history = [String]()
     private var outcomes = [UpdateLab.Route:String]()
@@ -30,14 +31,14 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
 
     override func numberOfSections(in tableView: UITableView) -> Int { 4 }
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        [3, 1, UpdateLab.Route.allCases.count, 2][section]
+        [4, 1, UpdateLab.Route.allCases.count, 2][section]
     }
     override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         ["测试准备", "本次结果", "真实下载", "本地检查"][section]
     }
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
-        case 0: return "使用已发布的 0.9.4 安装包。测试只下载和校验，不安装。分享链接仅在本页有效。"
+        case 0: return "使用 0.9.4 正式包，只校验，不安装。模拟不联网、不占名额。下方真实下载才需要对应凭据，分享链接仅在本页有效。"
         case 2: return "仅「自动降级」会切换来源。夸克转存到 /MarcoMovie更新测试，保留网盘文件。续传测试通过 GitHub 分两段下载。"
         case 3: return lab?.file
         default: return nil
@@ -55,6 +56,11 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
         cell.accessibilityIdentifier = "marco.lab.\(path.section).\(path.row)"
         let row = path.row
         switch path.section {
+        case 0 where row == 3:
+            cell.imageView?.image = UIImage(systemName: "checkmark.seal")
+            cell.textLabel?.text = "本机模拟全流程"
+            cell.detailTextLabel?.text = "选择测试 ZIP，无需扫码、分享链接或赞助密钥"
+            cell.accessoryType = .disclosureIndicator
         case 0:
             cell.imageView?.image = UIImage(systemName: ["qrcode", "link", "key.fill"][row])
             cell.textLabel?.text = ["夸克网盘", "测试包分享链接", "赞助密钥"][row]
@@ -111,7 +117,8 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
                 alert.addAction(UIAlertAction(title: "取消", style: .cancel))
                 present(alert, animated: true)
             } else { start(route) }
-        case (3, 0):
+        case (0, 3), (3, 0):
+            simulateSelection = path.section == 0
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.zip], asCopy: false)
             picker.delegate = self
             present(picker, animated: true)
@@ -154,16 +161,16 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        if let url = urls.first { start(nil, archive: url) }
+        if let url = urls.first { start(nil, archive: url, simulate: simulateSelection) }
     }
 
-    private func start(_ route: UpdateLab.Route?, archive: URL? = nil) {
+    private func start(_ route: UpdateLab.Route?, archive: URL? = nil, simulate: Bool = false) {
         guard task == nil, let lab else { return }
         let id = UUID()
         attempt = id
         let service = store.appUpdateService
         let storage = store.storage
-        let label = route?.rawValue ?? "本地解包"
+        let label = simulate ? "本机模拟" : (route?.rawValue ?? "本地解包")
         titleText = label + " · 进行中"
         resultColor = .label
         history.removeAll()
@@ -181,6 +188,12 @@ final class UpdateLabViewController: MarcoBaseSettingsTableController, UIDocumen
                         }, progress: { [weak self] sample in
                             Task { @MainActor [weak self] in self?.receive(sample, id: id) }
                         })
+                } else if simulate, let archive {
+                    let offline = try UpdateLab(share: "https://pan.quark.cn/s/offline")
+                    try await offline.simulate(archive: archive) { [weak self] line in
+                        Task { @MainActor [weak self] in self?.append(line, id: id) }
+                    }
+                    result = "本机模拟 · 5 项通过"
                 } else if let archive {
                     try await lab.checkArchive(archive)
                     result = "本地解包及校验通过"
