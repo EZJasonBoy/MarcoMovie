@@ -9,6 +9,52 @@ import UIKit
 final class MarcoMascotView: UIView {
     private let stage = SCNView(frame: .zero)
     private let camera = SCNCamera()
+    private let turntable = SCNNode()
+    private var yaw: Float = 0
+    private var elevation: Float = 0
+    var onManualOrbit: (() -> Void)?
+    var inspecting = false {
+        didSet { ground.isHidden = inspecting; setNeedsLayout() }
+    }
+
+    enum Viewpoint: Int, CaseIterable {
+        case front, back, left, right, top, bottom
+
+        var label: String {
+            switch self {
+            case .front: return "正面"
+            case .back: return "背面"
+            case .left: return "左侧"
+            case .right: return "右侧"
+            case .top: return "俯视"
+            case .bottom: return "仰视"
+            }
+        }
+    }
+
+    func look(from point: Viewpoint, animated: Bool = true) {
+        switch point {
+        case .front: (yaw, elevation) = (0, 0)
+        case .back: (yaw, elevation) = (.pi, 0)
+        case .left: (yaw, elevation) = (.pi / 2, 0)
+        case .right: (yaw, elevation) = (-.pi / 2, 0)
+        case .top: (yaw, elevation) = (0, .pi / 2)
+        case .bottom: (yaw, elevation) = (0, -.pi / 2)
+        }
+        rotateStage(animated: animated && !UIAccessibility.isReduceMotionEnabled)
+        accessibilityValue = point.label
+    }
+
+    private func rotateStage(animated: Bool) {
+        let tilt = simd_quatf(angle: elevation, axis: SIMD3<Float>(1, 0, 0))
+        let spin = simd_quatf(angle: yaw, axis: SIMD3<Float>(0, 1, 0))
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = !animated
+        SCNTransaction.animationDuration = animated ? 0.32 : 0
+        turntable.simdOrientation = tilt * spin
+        SCNTransaction.commit()
+        stage.setNeedsDisplay()
+    }
     private let ground = CAGradientLayer()
     private var rig: CompanionRig?
     private var link: CADisplayLink?
@@ -75,6 +121,7 @@ final class MarcoMascotView: UIView {
         lens.camera = camera
         lens.position = SCNVector3(0, 0, 1150)
         scene.rootNode.addChildNode(lens)
+        scene.rootNode.addChildNode(turntable)
         stage.scene = scene
         stage.pointOfView = lens
 
@@ -111,7 +158,8 @@ final class MarcoMascotView: UIView {
         if stage.bounds.size != bounds.size { cover.image = nil }
         stage.frame = bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let height = max(366, (rig?.index == 8 ? 348 : 318) * bounds.height / bounds.width)
+        let width: CGFloat = inspecting ? 390 : (rig?.index == 8 ? 348 : 318)
+        let height = max(inspecting ? 390 : 366, width * bounds.height / bounds.width)
         camera.fieldOfView = 2 * atan(height / 2300) * 180 / .pi
         let unit = bounds.height / height
         CATransaction.begin()
@@ -135,7 +183,7 @@ final class MarcoMascotView: UIView {
         cover.image = nil
         rig?.root.removeFromParentNode()
         let model = CompanionRig(index: index)
-        stage.scene?.rootNode.addChildNode(model.root)
+        turntable.addChildNode(model.root)
         rig = model
         accessibilityLabel = index == 0 ? "MarcoBuddy 礼盒" :
             UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1])
@@ -208,6 +256,14 @@ final class MarcoMascotView: UIView {
     }
 
     #if targetEnvironment(simulator)
+    func inspectForTesting(_ point: Viewpoint) -> UIImage {
+        stopMotion()
+        look(from: point, animated: false)
+        let result = still()
+        look(from: .front, animated: false)
+        return result
+    }
+
     func sampleTurnForTesting() -> UIImage {
         stopMotion()
         rig?.pose(.walk, 0.43, drag: 0)
@@ -241,12 +297,28 @@ final class MarcoMascotView: UIView {
         guard let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.view === self else {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
+        if inspecting { return true }
         let v = pan.velocity(in: self)
         return !isOpening && !UIAccessibility.isReduceMotionEnabled && abs(v.x) > abs(v.y)
     }
 
     @objc private func track(_ pan: UIPanGestureRecognizer) {
         guard !isOpening else { return }
+        if inspecting {
+            guard pan.state == .began || pan.state == .changed else { return }
+            if pan.state == .began {
+                turntable.removeAllAnimations()
+                onManualOrbit?()
+                accessibilityValue = "自由视角"
+            }
+            let delta = pan.translation(in: self)
+            pan.setTranslation(.zero, in: self)
+            let gain = Float.pi / Float(max(80, min(bounds.width, bounds.height) * 0.8))
+            yaw = (yaw + Float(delta.x) * gain).truncatingRemainder(dividingBy: 2 * .pi)
+            elevation = max(-.pi / 2, min(.pi / 2, elevation + Float(delta.y) * gain))
+            rotateStage(animated: false)
+            return
+        }
         switch pan.state {
         case .began, .changed:
             if pan.state == .began { stopMotion() }
@@ -583,4 +655,73 @@ private final class CompanionRig {
         sparks.scale = SCNVector3(release, release, 1)
         sparks.position.y = 37 + 70 * release
     }
+}
+
+/// One live model. All six presets and the drag gesture rotate the same rig,
+/// independently of its current pose. No profile or entitlement state is held.
+final class BuddyOrbitViewController: UIViewController {
+    private let model = MarcoMascotView(frame: .zero)
+    private let directions = UISegmentedControl(items: MarcoMascotView.Viewpoint.allCases.map { $0.label })
+    private let slot: Int
+
+    init(slot: Int) {
+        self.slot = slot
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = MarcoColors.canvasBackground
+        navigationItem.titleView = MarcoBuddyWordmark.navigationTitle()
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
+        model.inspecting = true
+        model.configure(index: slot)
+        model.accessibilityIdentifier = "marco.buddy.orbit.model"
+        model.onManualOrbit = { [weak self] in self?.directions.selectedSegmentIndex = UISegmentedControl.noSegment }
+        directions.accessibilityIdentifier = "marco.buddy.orbit.views"
+        directions.selectedSegmentIndex = 0
+        directions.addTarget(self, action: #selector(snap), for: .valueChanged)
+        let name = UILabel()
+        name.font = .preferredFont(forTextStyle: .title2)
+        name.text = model.accessibilityLabel
+        name.accessibilityTraits = .header
+        let hint = UILabel()
+        hint.font = .preferredFont(forTextStyle: .footnote)
+        hint.textColor = .secondaryLabel
+        hint.text = "拖动旋转 · 轻点互动"
+        for label in [name,hint] {
+            label.adjustsFontForContentSizeCategory = true
+            label.textAlignment = .center
+            label.adjustsFontSizeToFitWidth = true
+            label.minimumScaleFactor = 0.65
+        }
+        let stack = UIStackView(arrangedSubviews: [name,model,hint,directions])
+        stack.axis = .vertical
+        stack.spacing = 12
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        let safe = view.safeAreaLayoutGuide
+        let fill = stack.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -24)
+        fill.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+            stack.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -14),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 740),
+            stack.widthAnchor.constraint(lessThanOrEqualTo: safe.widthAnchor, constant: -24),
+            fill,
+            directions.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        model.setContentHuggingPriority(.defaultLow, for: .vertical)
+    }
+
+    @objc private func snap() {
+        guard let point = MarcoMascotView.Viewpoint(rawValue: directions.selectedSegmentIndex) else { return }
+        model.look(from: point)
+    }
+
+    @objc private func close() { dismiss(animated: true) }
 }

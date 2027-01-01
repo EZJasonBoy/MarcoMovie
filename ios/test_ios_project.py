@@ -345,6 +345,39 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertGreater(len(lids), 300)
             self.assertGreater(min(z for _,_,z in lids), 0, index)
 
+    def test_all_buddy_solids_are_closed_and_oriented(self) -> None:
+        # Merge the material seams by position AND skin. A split across
+        # different bone palettes would tear open when the character moves.
+        for index in range(1, 9):
+            name = f"marco_companion_{index}"
+            mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
+            offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
+            vertices, directed = {}, set()
+            batches = 0
+            while offset < len(mesh):
+                joint, kind, count, indices = struct.unpack_from("<BBHI", mesh, offset)
+                offset += 8
+                end = offset + count * (72 if joint == 10 else 48)
+                # Eyelids and individual fur fibres are surface overlays.
+                if joint == 10 and kind != 3:
+                    batches += 1
+                    remap = []
+                    for k in range(count):
+                        a = offset + k*48
+                        b = offset + count*48 + k*16
+                        c = offset + count*64 + k*8
+                        key = mesh[a:a+12] + mesh[b:b+16] + mesh[c:c+8]
+                        remap.append(vertices.setdefault(key, len(vertices)))
+                    for a,b,c in struct.iter_unpack("<3H", mesh[end:end+indices*2]):
+                        a,b,c = remap[a],remap[b],remap[c]
+                        for u,v in ((a,b),(b,c),(c,a)):
+                            self.assertNotEqual(u, v, index)
+                            self.assertNotIn((u,v), directed, index)
+                            directed.add((u,v))
+                offset = end + 2*indices
+            self.assertGreaterEqual(batches, 3, index)
+            self.assertTrue(all((b,a) in directed for a,b in directed), index)
+
     def test_direct_buddy_code_issuer(self) -> None:
         import base64
         import secrets

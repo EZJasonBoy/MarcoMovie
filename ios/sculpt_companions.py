@@ -354,8 +354,10 @@ def anatomy():
     if idx==6:
         rail([(697,416,-4,36),(666,450,21,31),(619,478,37,12)])
         rail([(948,418,-5,32),(994,383,14,32),(1037,332,25,14)])
-        rail([(822,252,-13,102),(820,183,-13,108),(820,137,-8,82),(818,94,-6,19)])
-        repeat([(119,296,-2,37),(152,243,2,19),(135,195,0,23),(115,163,0,18)],820,1.8)
+        # Folded brim, turned over the whole back of the skull, no side gaps.
+        form([(41,48,50,-3,0),(49,72,70,-3,0),(66,84,78,-4,0),
+              (81,82,77,-4,0),(94,74,71,-4,0),(99,61,59,-4,0),
+              (116,46,46,-4,0),(135,9,10,-6,0),(138,1,1,-6,0)])
     if idx==7:
         for x,y in [(1210,78),(1288,58),(1361,38),(1403,67),(1453,82),(1177,148),(1494,148),(1169,204),(1501,204),(1162,289),(1513,289),(1188,339),(1488,340)]:
             rail([(1336+.68*(x-1336),237+.64*(y-237),-12,34),(x,y,-11,9),(x+.079*(x-1336),y+.076*(y-237),-7,2)])
@@ -369,6 +371,29 @@ def anatomy():
             rail([(1905+34*s,474,-4,36),(1905+29*s,528,-3,22),(1905+26*s,568,16,20)])
             rail([(1905+96*s,264,1,23),(1905+132*s,271,11,7)])
         rail([(1901,150,32,20),(1919,102,30,4)])
+    # Occiput, spines, swept locks and neck ruffs are part of the sculpt.
+    # They have actual volume behind the forehead and follow the skull bones.
+    if idx==1:
+        for j in range(5):
+            z = 20-37*j
+            rail([(530,397,z*.72,50),(536,303+14*j,z,38),
+                  (541-5*j,215+26*j,z-18,24),(548-5*j,171+33*j,z-42,3)])
+    if idx==2:
+        for y,z,r in [(139,-103,27),(193,-135,23),(314,-130,20),(361,-95,16),
+                      (465,-105,20),(515,-118,18),(562,-110,15)]:
+            rail([(370,y,z+31,r+4),(370,y,z,r),(370,y-17,z-38,3)])
+    if idx in (4,5):
+        mid = 1567 if idx==4 else 284
+        for j in range(-2,3):
+            x = mid+23*j
+            rail([(x,159,-34,31),(x,115,-63,25),(x+14,89+8*abs(j),-89,13),
+                  (x+23,73+11*abs(j),-115,2)])
+    if idx==7:
+        for x,y,z in [(1282,165,-90),(1395,132,-85),(1336,239,-111),(1280,290,-95),(1390,295,-95)]:
+            rail([(x,y,z+28,29),(x,y,z-9,21),(x+(x-1336)*.22,y-21,z-39,2)])
+    if idx==8:
+        for j in (-1,0,1):
+            rail([(1905+j*20,165,-29,20),(1910+j*20,141,-48,14),(1922+j*19,116+10*abs(j),-62,2)])
     if idx in (2,3,4,5,7):
         legs = {2:(370,587,731,85,45),3:(966,591,730,94,42),4:(1557,582,733,102,45),
                 5:(271,528,650,95,40),7:(1348,551,655,82,38)}
@@ -772,7 +797,20 @@ def wings():
         n = unit(np.cross(np.gradient(p,axis=0),np.gradient(p,axis=1)))*(-side)
         f = grid(p,False)
         f = np.vstack([f[:,[0,1,2]],f[:,[0,2,3]]])
-        yield p.reshape(-1,3), f if side>0 else f[:,::-1], n.reshape(-1,3)
+        # A separate inner and outer skin joined along the scalloped rim.
+        # Offset in depth, not along the high-curvature finger normals.
+        f = f if side>0 else f[:,::-1]
+        p,n = p.reshape(-1,3),n.reshape(-1,3)
+        a,b = f.ravel(),f[:,[1,2,0]].ravel()
+        _,counts = np.unique(np.minimum(a,b)*len(p)+np.maximum(a,b),return_inverse=True)
+        boundary = np.bincount(counts)[counts]==1
+        a,b = a[boundary],b[boundary]
+        wall = np.vstack([vec(b,a,a+len(p)),vec(b,a+len(p),b+len(p))])
+        faces = np.vstack([f,len(p)+f[:,::-1],wall])
+        thickness = (2.1+2.2*(1-t)*np.ones_like(x)).reshape(-1)
+        inner = p.copy()
+        inner[:,2] -= thickness
+        yield np.vstack([p,inner]),faces,np.vstack([n,-n])
 
 
 def projection(p,f,n):
@@ -806,7 +844,18 @@ def projection(p,f,n):
     def visible(x,y,z):
         hit = tree.ray_cast((x,y,280),(0,0,-1))[0]
         return hit is None or hit.z-z<2.8
-    seen = np.array([visible(*pt) for pt in p]) & (n[:,2]>-.04)
+    seen = np.array([visible(*pt) for pt in p]) & (n[:,2]>.08)
+    # Avoid baking a vertical strip of face colour into the crown or soles.
+    seen &= (n[:,2]>.25+.16*abs(n[:,1])) | (abs(n[:,1])<.62)
+    seen &= (p[:,1]>-95) | (n[:,2]>.28)
+    seen &= (p[:,2]>7) | (n[:,2]>.46)
+    if idx in (1,3,4,5,7):
+        seen &= (p[:,2]>18) | (p[:,1]>-5) | (n[:,2]>.45)
+    if idx==8:
+        seen |= (abs(p[:,0])>53)&(p[:,1]<24)&(n[:,2]>.05)
+    if idx==6:
+        seen &= (p[:,1]<50) | (p[:,2]>19)
+        seen &= (p[:,1]<21) | (p[:,2]>30) | (abs(p[:,0])<59)
     if idx in (1,3,4,5,7):
         # Suppress grazing projection of the bright belly onto the flanks.
         seen &= (p[:,1]>-7) | (n[:,2]>.19) | (p[:,2]>20)
@@ -851,14 +900,19 @@ def dye(p,n,sample,f,front,adjacency,degree):
     if idx in (1,7):
         c = lerp(c,'343139' if idx==1 else '554033',fade(y,1,-11)*fade(y,-104,-82)*fade(abs(x),63,41))
     if idx==1:
-        c = lerp(c,'b5d72e',fade(y,91,112)*fade(abs(x),37,19))
+        c = lerp(c,'b5d72e',fade(y,100,117)*fade(abs(x),25,14))
     if idx==3:
         c = lerp(c,'262534',np.maximum(fade(y,109,128),fade(abs(x),53,64)*fade(y,6,27)))
     if idx==6:
-        check = (np.floor(np.arctan2(x,z)*4.85)+np.floor(y/21))%2
-        c = lerp(c,lerp('302e32','e4dacd',check),fade(y,39,56))
+        theta = np.arctan2(x+4,z)
+        check = (np.floor(theta*9/pi+.45)+np.floor((y-48)/22))%2
+        knit = .94+.08*np.cos(82*theta+np.sin(y*.82))
+        brim_y = y+fade(z,-39,53)*fade(abs(x),54,75)*19
+        c = lerp(c,lerp('282429','f2e6d8',check)*knit[:,None],fade(brim_y,43,51))
     if idx==8:
-        c = lerp(c,'75486f',fade(abs(x),45,78)*fade(y,25,-3))
+        # Finger ridges stand proud of the translucent-looking inner wing.
+        rib = fade(p[:,2],-24,-30)
+        c = lerp(c,'ad649b',fade(abs(x),48,70)*fade(y,23,2)*(.6+.4*rib))
     # Wrap material cues around the volume independently of the camera.
     # No facial detail can be copied onto a rear-facing vertex.
     az = np.arctan2(x,z)
@@ -867,7 +921,7 @@ def dye(p,n,sample,f,front,adjacency,degree):
         c = lerp(c,'cb3576',strap*.87)
     if idx==4:
         c = lerp(c,'22888f',fade(y,-33,-25)*fade(y,-6,-14)*fade(abs(x),59,37))
-        c = lerp(c,'302430',fade(y,53,85)*fade(abs(x),71,39)*fade(z,-9,32))
+        c = lerp(c,'302430',fade(y,94-29*fade(z,-42,15),115-32*fade(z,-42,15))*fade(abs(x),49,25))
     if idx in (1,5,8):
         c = lerp(c,'302934',fade(y,-21,-16)*fade(y,-2,-8)*fade(abs(x),52,35))
     if idx==7:
@@ -883,14 +937,232 @@ def dye(p,n,sample,f,front,adjacency,degree):
     under = np.zeros(len(p),bool)
     under[f[~front].ravel()] = True
     border &= under
+    # Desaturate isolated highlights exactly where the head turns away.
+    # Fade out the grazing projection before extending the seam into the coat.
+    grazing = fade(n[:,2],.42,.04)*fade(z,42,6)
+    if idx==8:
+        grazing *= fade(abs(x),62,40)
+    sample[border] = lerp(sample,c,.25*grazing)[border]
     dye = c.copy()
     dye[border] = sample[border]
-    for _ in range(32):
-        dye = .965*(adjacency@dye)/degree+.035*c
+    for _ in range(25):
+        dye = .95*(adjacency@dye)/degree+.05*c
         dye[border] = sample[border]
     if idx==6:
-        dye = lerp(dye,c,fade(z,-8,-38)*fade(y,42,63))
+        dye = lerp(dye,c,fade(z,26,9)*fade(y,41,54))
+    if idx in (2,7):
+        tip = fade(np.hypot(x*.95,y-50),72,86)*fade(y,0,40)
+        if idx==7:
+            tip = np.maximum(tip,fade(-z,82,94)*fade(y,5,25))
+        dye = lerp(dye,'c7f5df' if idx==2 else 'ff839d',tip*.83)
+    if idx==3:
+        dye = lerp(dye,'376fb4',fade(y,92,112)*fade(z,-4,6)*fade(abs(x),59,34))
+    if idx in (1,3,4,5,7,8):
+        wave = np.sin(az*33+np.sin(.083*y)*2+z*.038)
+        dye *= (1+.034*wave+.043*grain)[:,None]
     return dye
+
+
+def occlusion(p,f,n,adjacency,degree):
+    """Bake short-range self-shadowing in bind space, including under the tail."""
+    tree = BVHTree.FromPolygons(p.tolist(),f.tolist(),all_triangles=True)
+    totals = np.zeros(len(p))
+    origin = p+.48*n
+    for k in range(24):
+        y = (k+.5)/12-1
+        d = (1-y*y)**.5
+        direction = np.array([np.cos(k*2.39996)*d,y,np.sin(k*2.39996)*d])
+        intensity = n@direction
+        take = np.flatnonzero(intensity>.05)
+        cast = tree.ray_cast
+        distances = np.fromiter((cast(pt,direction,38)[3] or 38 for pt in origin[take]),float)
+        totals[take] += intensity[take]*(1-distances/38)
+    for _ in range(3):
+        totals = .35*totals+.65*(adjacency@totals)/degree[:,0]
+    return (1-np.minimum(.39,.092*totals))[:,None]
+
+
+def fittings(p,f,weights):
+    """Solid, bone-weighted costume trim. Trace the finished sculpt, including
+    its asymmetry, so that each fitting stays seated when the animal turns."""
+    from scipy.spatial import cKDTree
+    tree = BVHTree.FromPolygons(p.tolist(),f.tolist(),all_triangles=True)
+    near = cKDTree(p)
+    verts,faces,normals,colors,skin = [],[],[],[],[]
+    def collect(q,tri,ns,c,points):
+        faces.append(tri+sum(len(part) for part in verts))
+        verts.append(q)
+        normals.append(ns)
+        colors.append(rgb(c)+np.zeros_like(q))
+        dist,nb = near.query(points,k=4)
+        influence = (dist+.3)**-2
+        local = np.einsum('ij,ijk->ik',influence,weights[nb])/influence.sum(axis=1,keepdims=True)
+        skin.append(local if len(local)==len(q) else np.repeat(local,len(q),axis=0))
+
+    def shell(rings,first,last):
+        # Shared pole vertices prevent coincident open seams on the end caps.
+        a = np.arange(rings.shape[1])
+        b = np.roll(a,-1)
+        q = np.vstack([rings.reshape(-1,3),first,last])
+        g = grid(rings)
+        start = vec(b,a,len(q)-2)
+        end = vec(a,b,len(q)-1)+[rings.size//3-len(a),rings.size//3-len(a),0]
+        return q,np.vstack([g[:,[0,1,2]],g[:,[0,2,3]],start,end])
+
+    def back(x,y):
+        pt = tree.ray_cast((x,y,-260),(0,0,1))[0]
+        if pt is None:
+            raise ValueError((idx,x,y))
+        return np.array(pt)
+
+    def jewel(point,radii,c):
+        t = np.arange(12)[None,:]*(pi/6)
+        lat = np.linspace(-pi/2,pi/2,9)[1:-1,None]
+        rings = vec(np.cos(t)*np.cos(lat),np.sin(t)*np.cos(lat),np.sin(lat))
+        q,tri = shell(rings,[0,0,-1],[0,0,1])
+        ns = unit(q/radii)
+        tint = rgb(c)*(.84+.18*np.abs(ns[:,2:])+.09*ns[:,1:2])
+        collect(point+q*radii,tri,ns,tint,point[None,:])
+
+    def stud(x,y,c='dfc69c',r=2.6,lift=1.8):
+        jewel(back(x,y)-[0,0,lift],np.array([r,r,r*.95]),c)
+
+    def piping(xy,c,r=1.6,lift=.6,flat=1.):
+        samples = np.asarray(xy,dtype=float)
+        total = np.r_[0,np.cumsum(np.linalg.norm(np.diff(samples,axis=0),axis=1))]
+        along = np.unique(np.r_[total,np.linspace(0,total[-1],int(total[-1]/1.65)+3)])
+        along = along[np.r_[True,np.diff(along)>.23]]
+        stations = PchipInterpolator(total,samples)(along)
+        center = np.array([back(*a) for a in stations])
+        # Smooth the depth only. Small ridges and folds should not kink a strap.
+        for _ in range(3):
+            center[1:-1,2] = .25*(center[:-2,2]+2*center[1:-1,2]+center[2:,2])
+        trim(center,center-[0,0,lift],c,r,flat,[0,0,1])
+
+    def band(y,drop,c,width,depth,lift,extent=1.94):
+        # Look outward from inside the neck. A view-facing cast would
+        # accidentally attach the ends to a raised hand, a spine or an ear.
+        angle = np.linspace(-extent,extent,120)
+        h = y-drop*np.cos(angle)
+        rays = vec(np.sin(angle),0,-np.cos(angle))
+        base = vec(-5 if idx in (1,4) else 0,h,-6 if y<0 else 0)
+        r = np.array([tree.ray_cast(a,d)[3] for a,d in zip(base,rays)])
+        # The shoulder and arm are fused at the neck. Limit the radial
+        # distance to the measured collar section, keeping the band off paws.
+        if idx in (4,5):
+            side,back = {4:(45,60),5:(46,67)}[idx]
+            envelope = 1/np.hypot(np.sin(angle)/side,np.cos(angle)/back)
+            r = np.minimum(r,envelope)
+        if idx==7:
+            # Keep the original brass buckle clear of the dorsal spine.
+            r = np.minimum(r,68)
+        for _ in range(8):
+            r = np.convolve(np.pad(r,2,mode='edge'),[.09,.15,.52,.15,.09],mode='valid')
+        center = base+np.multiply(rays,r[:,None])
+        # Disappear inside the sculpt at the border of the painted front.
+        offset = lift-(depth+lift+3)*fade(abs(angle),extent-.26,extent)
+        path = center+rays*offset[:,None]
+        trim(center,path,c,width,depth/width,rays)
+
+    def trim(center,path,c,r,flat,axis):
+        tangent = unit(np.gradient(path,axis=0))
+        u = unit(np.cross(tangent,axis))
+        v = unit(np.cross(tangent,u))
+        a = np.arange(10)[None,:,None]*pi/5
+        radial = np.cos(a)*u[:,None,:]+flat*np.sin(a)*v[:,None,:]
+        rings = path[:,None,:]+r*radial
+        q,tri = shell(rings,path[0]-r*.38*tangent[0],path[-1]+r*.38*tangent[-1])
+        ns = np.vstack([unit(np.cos(a)*u[:,None,:]+np.sin(a)*v[:,None,:]/flat).reshape(-1,3),
+                        -tangent[0],tangent[-1]])
+        tint = rgb(c)*(.84+.2*np.abs(ns[:,2:])+.12*ns[:,1:2])
+        collect(q,tri,ns,tint,np.vstack([np.repeat(center,10,axis=0),center[[0,-1]]]))
+
+    if idx!=6:
+        # Individual pads sit on the actual plantar and toe surfaces.
+        for sign in (-1,1):
+            sole = p[(p[:,0]*sign>0)&(p[:,1]<p[:,1].min()+13)]
+            x = sole[:,0].mean()
+            size = [0,.76,1,1,1,1,0,1,.42][idx]
+            hue = ['','866269','e9ca99','293d74','763c37','693974','','513d3a','9465a0'][idx]
+            for j in (0,-1,1,2):
+                h = x+(0 if j==2 else j*10.3*size)
+                k = (5 if j==2 else 22-abs(j)*3)*size
+                point = tree.ray_cast((h,-220,k),(0,1,0))[0]
+                if point is None or point.y>-100:
+                    continue
+                r = [10.7,2.55,8.6] if j==2 else [4.1,2.45,5.1]
+                jewel(np.array(point)+[0,.88*size,0],np.array(r)*size,hue)
+    if idx==1:
+        band(-10,11,'594b4d',4.3,3.7,.6,1.7)
+        piping([(-36,-18),(-9,-27),(26,-18)],'9d8781',.84,1)
+        for x in (-30,-17,-5,7,19):
+            stud(x,-20+(x+5)**2*.009,'dbccc4',2.25,4.1)
+        for s in (-1,1):
+            piping([(-7+26*s,-25),(-7+22*s,-38),(-7+24*s,-62)],'675659',1.5)
+        for a,b in [((-11,-29),(1,-44)),((1,-44),(-11,-43)),((-11,-43),(0,-60))]:
+            piping([a,b],'d6dc43',2.7,1.8)
+    if idx==2:
+        band(51,1,'b62b62',9.7,2.9,.4)
+        for y in (42,57):
+            band(y+1,1,'f572a3',1.65,1.67,1.45)
+        for x in (-9,9):
+            piping([(x,41),(x,58)],'f8b2be',2.7,1.6)
+        piping([(-10,50),(10,50)],'ae2d66',3,2)
+        for s in (-1,1):
+            for x,y,r in [(32,-45,3),(40,-54,3.8),(34,-61,2.2),(29,-68,4.2),(36,-76,2.7)]:
+                stud(s*x,y,'a4d9bb',r,.3)
+    if idx==3:
+        for s in (-1,1):
+            h = -75 if s<0 else 75
+            y = 43 if s<0 else 55
+            piping([(h,y-27),(h,y),(h,y+28)],'565466',5.6,1.1)
+            for k in (-16,-5,6,17):
+                stud(h,y+k,'b8aea5',2.55,5.7)
+            for x,b,r in [(29,82,4.1),(19,89,3.6),(28,94,2.4),(33,37,2.7),(39,42,2.1)]:
+                stud(x*s,b,'3165ac',r,-.27)
+        for x,h in [(-21,3),(-14,8),(-7,14),(0,8),(7,17),(14,11),(21,4)]:
+            piping([(x,-48-h),(x,-48+h)],'77d5e6',2,1.7)
+    if idx==4:
+        band(-15,8,'176276',8.6,6.7,1.8,2.28)
+        band(-18,8,'45abb3',1.25,1.25,7.9,2.28)
+        piping([(21,-20),(17,-33),(8,-44)],'217c8f',6,3)
+        piping([(25,-20),(29,-34),(27,-46)],'20677a',5,2)
+        stud(23,-19,'31899b',9,6)
+    if idx in (5,8):
+        mid = -9 if idx==5 else -13
+        w = 38 if idx==5 else 24
+        band(mid+2,4,'342636',6,5.5,1.8,2.1)
+        for x in np.linspace(-w*.81,w*.81,5):
+            stud(x,mid-2+4*(x/w)**2,'c4b6ac',2.9,7.2)
+        if idx==5:
+            pts = [(np.sin(a)*r,-38+np.cos(a)*r) for a,r in zip(np.arange(11)*pi/5,[15,7]*5+[15])]
+            for a,b in zip(pts,pts[1:]):
+                piping([a,b],'ead4b6',1.4,3.1)
+        else:
+            for s in (-1,1):
+                for tip,h in [(97,-69),(58,-61),(137,-33)]:
+                    piping([(s*72,17),(s*(72+tip)*.5,(h+17)*.5),(s*tip,h)],'443757',1.9,.3)
+    if idx==6:
+        # Brass crescent pin on the back of the knitted brim.
+        piping([(-21,76),(-24,67),(-18,60),(-5,60),(6,65),(8,71),(5,75),(-17,76)],'b19879',1.8,1.7)
+        piping([(-21,75),(-16,70),(-3,69),(3,71)],'e6cda5',1.4,2.6)
+        stud(-20,74,'e1c995',3.3,2.3)
+    if idx==7:
+        band(79,1,'55412a',8.3,3.2,.1)
+        for y in (71,85):
+            band(y+1,1,'c49c6e',1.65,1.7,1.7)
+        piping([(-37,-89),(-17,-65),(10,-35),(35,-18)],'865b38',7.1,1.5,.54)
+        for x,y in [(-20,-73),(-14,-66),(-8,-60),(1,-49),(10,-39),(18,-32),(26,-26)]:
+            stud(x,y,'dbb478',1.1,4.35)
+        for y in (70,86):
+            piping([(-9,y),(9,y)],'dac295',2,4.1)
+        for x in (-8,8):
+            piping([(x,70),(x,86)],'c29a61',2.1,4.1)
+        for a,b in [((12,-60),(37,-60)),((36,-60),(35,-80)),((35,-80),(13,-80)),((13,-80),(12,-60))]:
+            piping([a,b],'a47d52',1.25,1.3)
+        stud(24,-67,'dcb781',2.4)
+    q = np.vstack(verts)
+    add(MATTE,q,np.vstack(faces),np.vstack(normals),np.zeros((len(q),2)),np.vstack(colors),np.vstack(skin))
 
 
 def groom(p,f,n,c,weights):
@@ -902,13 +1174,19 @@ def groom(p,f,n,c,weights):
     av = n[f].mean(1)
     x,y,z = tri.mean(1).T
     area = np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1)*.5
-    area *= fade(av[:,2],.67,.09)*fade(y,-158,-137)
+    area *= fade(av[:,2],.82,.21)*fade(y,-158,-137)
+    # Leave the eyelids, lenses and bare nose clear of guard hairs.
+    for h,k in [eyeL,eyeR]:
+        distance = np.hypot(x-(h-cx)*scale,y-(cy-k)*scale)
+        area *= 1-fade(distance,radius*scale*1.65,radius*scale*1.26)*fade(z,7,22)
     if idx == 8:
         area *= fade(abs(x),62,41)
     if idx in (3,7):
         area *= fade(y,133,96)
     if idx==3:
         area *= 1-fade(abs(x),49,64)*fade(y,13,37)
+    if idx in (4,5,8):
+        area *= 1-fade(y,-39,-27)*fade(y,-1,-10)*fade(abs(x),60,41)
     if idx in (1,7):
         area *= 1-fade(y,5,-12)*fade(y,-107,-81)*fade(abs(x),74,44)
     total = [0,15400,0,8600,14300,14800,0,9300,6100][idx]
@@ -920,9 +1198,13 @@ def groom(p,f,n,c,weights):
     normal = unit(blend(n))
     x,y,z = origin.T
     direction = vec(.44*np.tanh(x/38),-.82+1.6*fade(y,60,126),-.17)
+    # Temple guard hairs lie towards the nape, crossing the colour seam.
+    temple = fade(y,7,33)*fade(y,121,86)*fade(np.abs(x),34,56)*fade(z,-35,15)
+    direction[:,2] -= 1.5*temple
     direction = unit(direction+normal*1.24+rng.normal(0,.18,origin.shape))
     length = [0,5.1,0,2.1,4.5,4.6,0,3.1,1.8][idx]*rng.uniform(.6,1.66,total)
-    width = unit(np.cross(direction,rng.standard_normal(origin.shape)))*rng.uniform(.18,.59,total)[:,None]
+    length *= 1+.8*temple
+    width = unit(np.cross(direction,rng.standard_normal(origin.shape)))*rng.uniform(.23,.69,total)[:,None]
     start = origin-.63*normal
     tip = origin+direction*length[:,None]
     strands = np.stack([start-width,start+width,tip],axis=1).reshape(-1,3)
@@ -992,10 +1274,15 @@ def make(i,save=False):
     for _ in range(7):
         weights = .43*weights+.57*(adjacency@weights)/degree
     c = dye(p,n,sample,f,front,adjacency,degree)
+    shadow = occlusion(p,f,n,adjacency,degree)
+    c *= shadow
     # Wrap the baked front lighting into the shaded sides at grazing angles.
     shade = 1-.12*fade(n[:,2],.54,.04)
-    add(1,p,f[front],n,uv,255*np.broadcast_to(shade[:,None],p.shape),weights)
+    # Subdue stray background highlights at the underside of fur and toes.
+    shade -= .24*fade(n[:,2],.36,.09)*fade(p[:,2],29,4)
+    add(1,p,f[front],n,uv,255*np.broadcast_to(shade[:,None]*(.58+.42*shadow),p.shape),weights)
     add(MATTE,p,f[~front],n,uv,c,weights)
+    fittings(p,f,weights)
     coat = c.copy()
     visible = np.unique(f[front])
     coat[visible] = sample[visible]

@@ -480,7 +480,18 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         rewatch.accessibilityHint = "重播首次领取动画，不会重新抽取或更换伙伴"
         rewatch.accessibilityIdentifier = "marco.buddy.replay"
         rewatch.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [model, name, detail, collectionView, totals, choose, rewatch])
+        let inspect = UIButton(type: .system)
+        inspect.setTitle("  360° 查看", for: .normal)
+        inspect.setImage(UIImage(systemName: "rotate.3d"), for: .normal)
+        inspect.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        inspect.titleLabel?.adjustsFontForContentSizeCategory = true
+        inspect.accessibilityIdentifier = "marco.buddy.inspect"
+        inspect.accessibilityLabel = "全角度查看当前伙伴"
+        inspect.addTarget(self, action: #selector(inspectTapped), for: .touchUpInside)
+        let tools = UIStackView(arrangedSubviews: [inspect, rewatch])
+        tools.spacing = 24
+        tools.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+        let stack = UIStackView(arrangedSubviews: [model, name, detail, collectionView, totals, choose, tools])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .vertical
         stack.alignment = .center
@@ -506,6 +517,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             collectionView.heightAnchor.constraint(equalToConstant: 200),
             detail.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
             totals.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
+            inspect.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             rewatch.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             choose.heightAnchor.constraint(greaterThanOrEqualToConstant: 46)
         ])
@@ -541,6 +553,13 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     }
 
     @objc private func closeTapped() { dismiss(animated: true) }
+
+    @objc private func inspectTapped() {
+        guard let slot = presets.firstIndex(of: previewID) else { return }
+        let viewer = UINavigationController(rootViewController: BuddyOrbitViewController(slot: slot + 1))
+        viewer.modalPresentationStyle = .fullScreen
+        present(viewer, animated: true)
+    }
 
     @objc private func replayTapped() {
         guard let replay, pendingVoucher == nil else { return }

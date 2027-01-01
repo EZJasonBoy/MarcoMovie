@@ -3219,6 +3219,15 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 portraits.insert(Data(SHA256.hash(data: png)))
                 try png.write(to: directory.appendingPathComponent("\(prefix)_portrait_\(index).png"))
                 try assertCompanionRendered(portrait, index: index)
+                var angles = Set<Data>()
+                for point in MarcoMascotView.Viewpoint.allCases {
+                    let shot = companion.inspectForTesting(point)
+                    XCTAssertGreaterThan(countOpaquePixels(shot), 120, "Empty view \(index) \(point)")
+                    let bytes = try XCTUnwrap(shot.pngData())
+                    angles.insert(Data(SHA256.hash(data: bytes)))
+                    try bytes.write(to: directory.appendingPathComponent("\(prefix)_orbit_\(index)_\(point.rawValue).png"))
+                }
+                XCTAssertEqual(angles.count, 6, "Each view must show a different angle of the rig")
                 let waving = companion.sampleGreetingForTesting()
                 let posePNG = try XCTUnwrap(waving.pngData())
                 try posePNG.write(to: directory.appendingPathComponent("\(prefix)_greeting_\(index).png"))
@@ -3246,6 +3255,24 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertGreaterThan(brand.bounds.width, 80)
             try assertCompanionRendered(preview.still(), index: try XCTUnwrap(preview.displayedIndex))
             let before = store.storage.mascotProgress(config: store.config)
+            let inspect = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.inspect", in: window) as? UIButton)
+            inspect.sendActions(for: .touchUpInside)
+            await settle(seconds: 0.7)
+            let orbit = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.orbit.model", in: window) as? MarcoMascotView)
+            let views = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.orbit.views", in: window) as? UISegmentedControl)
+            XCTAssertEqual(views.numberOfSegments, 6)
+            XCTAssertEqual(orbit.displayedIndex, preview.displayedIndex)
+            views.selectedSegmentIndex = 1
+            views.sendActions(for: .valueChanged)
+            try await captureWindow(window, filename: "\(prefix)_buddy_inspect.png", settleSeconds: 0.5)
+            XCTAssertEqual(orbit.accessibilityValue, "背面")
+            XCTAssertGreaterThan(countOpaquePixels(orbit.still()), 120)
+            var orbitOwner: UIResponder? = orbit
+            while let node = orbitOwner, !(node is UIViewController) { orbitOwner = node.next }
+            let controller = try XCTUnwrap(orbitOwner as? UIViewController)
+            controller.dismiss(animated: false)
+            await settle(seconds: 0.6)
+            XCTAssertNil(findView(accessibilityIdentifier: "marco.buddy.orbit.model", in: window))
             let replay = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.replay", in: window) as? UIButton)
             if before.bonus == nil && UserProfile.presetAvatarIds.contains(where: { !before.canChoose($0) }) {
                 var owner: UIResponder? = preview
