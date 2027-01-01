@@ -82,14 +82,33 @@ public final class DevicePasses: @unchecked Sendable {
         return ["Authorization": "Bearer " + token, "X-Device-Hash": try deviceHash()]
     }
     private struct Ticket: Decodable {
-        let v: Int, device: String, extra: Int, exp: Int64
+        let v: Int, extra: Int, exp: Int64
+        let device: String?
+        let id: String?
     }
-    func validateBuddy(_ code: String) throws {
+
+    /// Preflight before the user picks a locked model. Storage verifies the
+    /// same code again at commit, including expiry and the one-bonus limit.
+    public func validateBuddy(_ code: String) throws {
         let (_, bytes) = try verify(code, prefix: "MMBUDDY1", domain: "marco-buddy-v1:")
-        let device = try deviceHash()
-        guard let claims = try? JSONDecoder().decode(Ticket.self, from: bytes),
-              claims.device == device, claims.v == 1, claims.extra == 1,
-              claims.exp == 0 || claims.exp >= Int64(Date().timeIntervalSince1970)
-        else { throw MarcoError.invalidFormat("兑换码已过期或与本机不匹配") }
+        guard let ticket = try? JSONDecoder().decode(Ticket.self, from: bytes),
+              ticket.extra == 1 else { throw MarcoError.invalidFormat("兑换码无效") }
+        guard ticket.exp == 0 || ticket.exp >= Int64(Date().timeIntervalSince1970) else {
+            throw MarcoError.invalidFormat("兑换码已过期")
+        }
+        switch ticket.v {
+        case 1:
+            // Previously issued device-bound tickets must remain device-bound.
+            guard let device = ticket.device, device == (try deviceHash()) else {
+                throw MarcoError.invalidFormat("原兑换码与本机不匹配")
+            }
+        case 2:
+            guard ticket.device == nil,
+                  ticket.id?.range(of: #"^[a-f0-9]{32}\z"#, options: .regularExpression) != nil else {
+                throw MarcoError.invalidFormat("兑换码无效")
+            }
+        default:
+            throw MarcoError.invalidFormat("不支持此版本的兑换码")
+        }
     }
 }

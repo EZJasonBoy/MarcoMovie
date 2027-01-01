@@ -3224,6 +3224,11 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 try posePNG.write(to: directory.appendingPathComponent("\(prefix)_greeting_\(index).png"))
                 XCTAssertNotEqual(SHA256.hash(data: posePNG), SHA256.hash(data: png))
                 try assertCompanionRendered(waving, index: index)
+                let side = companion.sampleTurnForTesting()
+                let sidePNG = try XCTUnwrap(side.pngData())
+                try sidePNG.write(to: directory.appendingPathComponent("\(prefix)_turn_\(index).png"))
+                try assertCompanionRendered(side, index: index)
+                XCTAssertNotEqual(SHA256.hash(data: sidePNG), SHA256.hash(data: png))
                 let closed = companion.sampleGreetingForTesting(blink: true)
                 let blinkPNG = try XCTUnwrap(closed.pngData())
                 try blinkPNG.write(to: directory.appendingPathComponent("\(prefix)_blink_\(index).png"))
@@ -3240,8 +3245,39 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertEqual(brand.font.fontName, "MarcoBuddy-Regular")
             XCTAssertGreaterThan(brand.bounds.width, 80)
             try assertCompanionRendered(preview.still(), index: try XCTUnwrap(preview.displayedIndex))
-            mineVC.dismiss(animated: false)
-            await settle(seconds: 0.15)
+            let before = store.storage.mascotProgress(config: store.config)
+            let replay = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.replay", in: window) as? UIButton)
+            if before.bonus == nil && UserProfile.presetAvatarIds.contains(where: { !before.canChoose($0) }) {
+                var owner: UIResponder? = preview
+                while let node = owner, !(node is UIViewController) { owner = node.next }
+                let pickerVC = try XCTUnwrap(owner as? UIViewController)
+                let item = try XCTUnwrap(pickerVC.navigationItem.rightBarButtonItem)
+                let action = try XCTUnwrap(item.action)
+                _ = UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
+                await settle(seconds: 0.55)
+                let input = try XCTUnwrap(findDescendant(ofType: UIAlertController.self, in: coordinator))
+                XCTAssertEqual(input.textFields?.first?.accessibilityIdentifier, "marco.buddy.voucher")
+                XCTAssertFalse(input.actions.contains { $0.title == "复制设备码" })
+                try await captureWindow(window, filename: "\(prefix)_buddy_voucher.png", settleSeconds: 0.1)
+                input.dismiss(animated: false)
+                await settle(seconds: 0.35)
+            }
+            replay.sendActions(for: .touchUpInside)
+            for _ in 0..<30 {
+                if findSubview(ofType: MarcoBuddyReveal.self, in: window) != nil { break }
+                await settle(seconds: 0.1)
+            }
+            let rerun = try XCTUnwrap(findSubview(ofType: MarcoBuddyReveal.self, in: window))
+            rerun.sampleScratchForTesting(complete: false)
+            XCTAssertTrue(rerun.readyForScratchForTesting)
+            try await captureWindow(window, filename: "\(prefix)_buddy_replay.png", settleSeconds: 0.15)
+            rerun.sampleScratchForTesting(complete: true)
+            let advance = try XCTUnwrap(findView(accessibilityIdentifier: "marco.buddy.advance", in: window) as? UIButton)
+            advance.sendActions(for: .touchUpInside)
+            await settle(seconds: 0.25)
+            XCTAssertNil(rerun.window)
+            XCTAssertEqual(before, store.storage.mascotProgress(config: store.config))
+            XCTAssertEqual(companion.displayedIndex, before.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }.map { $0 + 1 })
         }
 
         // 6. Settings grouped destinations and playback shortcuts

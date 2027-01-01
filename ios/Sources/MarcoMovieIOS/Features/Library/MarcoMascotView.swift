@@ -19,6 +19,15 @@ final class MarcoMascotView: UIView {
     private var previous: Motion?
     private let cover = UIImageView()
     var keepsFirstFrame = false
+    // During a ceremony its display link is the sole pose owner, even after
+    // reactivation or a long wait at the scratch step.
+    var drivenByCeremony = false
+    private func showStill(_ hold: Bool) {
+        // Never composite two sets of semi-transparent fur edges or an old
+        // silhouette over the moving mesh. Keep the renderer attached.
+        cover.isHidden = !hold
+        stage.alpha = hold ? 0 : 1
+    }
     var onOpen: (() -> Void)?
     private(set) var isOpening = false
     var displayedIndex: Int? { rig?.index }
@@ -136,19 +145,21 @@ final class MarcoMascotView: UIView {
         scheduleIdle()
     }
 
-    func unwrap(into index: Int, completion: @escaping () -> Void) {
+    func unwrap(into index: Int, replay: Bool = false, completion: @escaping () -> Void) {
         guard !isOpening else { return }
-        guard let window else { configure(index: index); completion(); return }
+        guard let window else { if !replay { configure(index: index) }; completion(); return }
         stopMotion()
         isOpening = true
         isHidden = true
         let ceremony = MarcoBuddyReveal(from: self, index: index, window: window) { [weak self] in
             self?.isOpening = false
-            self?.configure(index: index)
-            self?.isHidden = false
+            if !replay { self?.configure(index: index) }
             completion()
+            self?.isHidden = false
+            self?.scheduleIdle()
             MarcoHaptics.success()
-            UIAccessibility.post(notification: .announcement, argument: "抽到了" + (self?.accessibilityLabel ?? "新伙伴"))
+            let message = replay ? "重播结束" : "抽到了" + (self?.accessibilityLabel ?? "新伙伴")
+            UIAccessibility.post(notification: .announcement, argument: message)
         }
         window.addSubview(ceremony)
         ceremony.begin()
@@ -156,7 +167,7 @@ final class MarcoMascotView: UIView {
 
     func perform(_ motion: Motion, at progress: Float) {
         idle?.invalidate()
-        cover.isHidden = true
+        showStill(false)
         rig?.pose(motion, progress, drag: 0)
         stage.setNeedsDisplay()
     }
@@ -166,7 +177,7 @@ final class MarcoMascotView: UIView {
         cover.frame = bounds
         cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         cover.image = frame
-        cover.isHidden = false
+        showStill(true)
         return frame
     }
 
@@ -188,7 +199,7 @@ final class MarcoMascotView: UIView {
             SCNTransaction.flush()
             cover.image = stage.snapshot()
         }
-        cover.isHidden = false
+        showStill(true)
     }
 
     override func accessibilityActivate() -> Bool {
@@ -197,6 +208,15 @@ final class MarcoMascotView: UIView {
     }
 
     #if targetEnvironment(simulator)
+    func sampleTurnForTesting() -> UIImage {
+        stopMotion()
+        rig?.pose(.walk, 0.43, drag: 0)
+        SCNTransaction.flush()
+        let image = stage.snapshot()
+        stopMotion()
+        return image
+    }
+
     func sampleGreetingForTesting(blink: Bool = false) -> UIImage {
         stopMotion()
         rig?.pose(blink ? .blink : .greet, blink ? 0.5 : 0.47, drag: 0)
@@ -230,7 +250,7 @@ final class MarcoMascotView: UIView {
         switch pan.state {
         case .began, .changed:
             if pan.state == .began { stopMotion() }
-            cover.isHidden = true
+            showStill(false)
             drag = Float(tanh(pan.translation(in: self).x / max(1, bounds.width * 0.32)))
             rig?.pose(.settle, 0, drag: drag)
             stage.setNeedsDisplay()
@@ -246,7 +266,7 @@ final class MarcoMascotView: UIView {
 
     @objc private func scheduleIdle() {
         idle?.invalidate()
-        guard window != nil, !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        guard !drivenByCeremony, window != nil, !UIAccessibility.isReduceMotionEnabled, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
         idle = Timer.scheduledTimer(withTimeInterval: Double.random(in: 2.6...4.6), repeats: false) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.visible, self.link == nil, !self.isOpening else { return }
@@ -270,11 +290,7 @@ final class MarcoMascotView: UIView {
         rig?.pose(next, 0, drag: drag)
         timer.add(to: .main, forMode: .common)
         stage.isPlaying = true
-        if keepsFirstFrame {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-                if self?.link != nil { self?.cover.isHidden = true }
-            }
-        }
+        if keepsFirstFrame { showStill(false) }
     }
 
     @objc private func tick() {
@@ -293,6 +309,7 @@ final class MarcoMascotView: UIView {
         link?.invalidate()
         link = nil
         stage.isPlaying = false
+        if drivenByCeremony { return }
         drag = 0
         rig?.pose(.breathe, 0, drag: 0)
         stage.setNeedsDisplay()
@@ -401,9 +418,21 @@ private final class CompanionRig {
                                               channel(.texcoord, 2, 24), channel(.color, 4, 32)], elements: [element])
             let material = SCNMaterial()
             material.isDoubleSided = true
+            material.readsFromDepthBuffer = true
+            material.writesToDepthBuffer = true
             if kind == 1, let coat {
-                // The wardrobe plates already include diffuse lighting.
+                // Keep the face's painted highlights, while letting grazing
+                // surfaces roll into shadow as their actual normals turn.
                 material.lightingModel = .constant
+                if skinned {
+                    material.shaderModifiers = [.surface: """
+                        #pragma body
+                        float3 N = normalize(_surface.normal);
+                        float key = max(dot(N, normalize(float3(-0.45, 0.6, 1.0))), 0.0);
+                        float rim = pow(1.0 - clamp(abs(N.z), 0.0, 1.0), 2.0);
+                        _surface.diffuse.rgb *= (0.78 + 0.25 * key + 0.07 * rim);
+                        """]
+                }
                 material.diffuse.contents = coat
                 material.diffuse.mipFilter = .linear
                 material.diffuse.minificationFilter = .linear

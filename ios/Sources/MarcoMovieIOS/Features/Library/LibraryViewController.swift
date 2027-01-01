@@ -408,6 +408,9 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     private let presets = UserProfile.presetAvatarIds
     private var progress: MascotProgress
     var redeem: ((String, String) throws -> MascotProgress)?
+    var replay: (() -> Void)?
+    private var pendingVoucher: String?
+    private let rewatch = UIButton(type: .system)
     private let privateSpace: Bool
     private let onSelect: (String) -> Bool
     private var previewID: String
@@ -434,8 +437,10 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         navigationItem.title = MarcoBuddyWordmark.name
         navigationItem.titleView = MarcoBuddyWordmark.navigationTitle()
         model.keepsFirstFrame = true
-        if !privateSpace, progress.bonus == nil {
-            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "兑换", style: .plain, target: self, action: #selector(redeemTapped))
+        if !privateSpace, progress.bonus == nil, presets.contains(where: { !progress.canChoose($0) }) {
+            let item = UIBarButtonItem(title: "兑换", style: .plain, target: self, action: #selector(redeemTapped))
+            item.accessibilityIdentifier = "marco.buddy.redeem"
+            navigationItem.rightBarButtonItem = item
         }
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
@@ -467,7 +472,15 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         model.accessibilityIdentifier = "marco.mine.companion.preview"
         choose.accessibilityIdentifier = "marco.mine.companion.choose"
         choose.addTarget(self, action: #selector(confirmChoice), for: .touchUpInside)
-        let stack = UIStackView(arrangedSubviews: [model, name, detail, collectionView, totals, choose])
+        rewatch.setTitle("  重温初遇", for: .normal)
+        rewatch.setImage(UIImage(systemName: "play.circle"), for: .normal)
+        rewatch.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        rewatch.titleLabel?.adjustsFontForContentSizeCategory = true
+        rewatch.accessibilityLabel = "重温初遇"
+        rewatch.accessibilityHint = "重播首次领取动画，不会重新抽取或更换伙伴"
+        rewatch.accessibilityIdentifier = "marco.buddy.replay"
+        rewatch.addTarget(self, action: #selector(replayTapped), for: .touchUpInside)
+        let stack = UIStackView(arrangedSubviews: [model, name, detail, collectionView, totals, choose, rewatch])
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .vertical
         stack.alignment = .center
@@ -493,6 +506,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
             collectionView.heightAnchor.constraint(equalToConstant: 200),
             detail.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
             totals.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -12),
+            rewatch.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             choose.heightAnchor.constraint(greaterThanOrEqualToConstant: 46)
         ])
         refreshPreview()
@@ -513,46 +527,82 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
         } else {
             detail.text = selected ? "正在陪你观影" : "已解锁，可随时换回"
         }
-        choose.setContent(title: selected ? "当前伙伴" : (unlocked ? "选为伙伴" : "尚未解锁"),
-                          symbolName: selected ? "checkmark" : (unlocked ? "heart" : "lock.fill"))
-        choose.isEnabled = !selected && unlocked
+        if pendingVoucher != nil {
+            detail.text = "兑换码有效，选择一只未解锁的伙伴"
+            choose.setContent(title: unlocked ? "请选择带锁的伙伴" : "兑换「\(name.text ?? "")」", symbolName: "gift.fill")
+            choose.isEnabled = !unlocked
+        } else {
+            choose.setContent(title: selected ? "当前伙伴" : (unlocked ? "选为伙伴" : "尚未解锁"),
+                              symbolName: selected ? "checkmark" : (unlocked ? "heart" : "lock.fill"))
+            choose.isEnabled = !selected && unlocked
+        }
+        rewatch.isEnabled = pendingVoucher == nil
         collectionView.reloadData()
     }
 
     @objc private func closeTapped() { dismiss(animated: true) }
 
+    @objc private func replayTapped() {
+        guard let replay, pendingVoucher == nil else { return }
+        rewatch.isEnabled = false
+        dismiss(animated: true, completion: replay)
+    }
+
     @objc private func redeemTapped() {
         guard !privateSpace, progress.bonus == nil else { return }
-        let id = previewID
-        let locked = !progress.canChoose(id)
-        let prompt = locked ? "兑换后将永久选定「\(UserProfile.presetAvatarDisplayName(for: id))」为额外伙伴。每台设备限一次。"
-            : "先点选一只未解锁的伙伴，再点兑换。"
-        let alert = UIAlertController(title: "兑换额外伙伴", message: prompt + "\n可将设备码提供给开发者获取本机兑换码。", preferredStyle: .alert)
-        if locked {
-            alert.addTextField { field in
-                field.placeholder = "粘贴 MMBUDDY1.…"
-                field.isSecureTextEntry = true
-                field.autocapitalizationType = .none
-                field.autocorrectionType = .no
-            }
-            alert.addAction(UIAlertAction(title: "确认兑换", style: .default) { [weak self, weak alert] _ in
-                guard let self, let redeem = self.redeem else { return }
-                do {
-                    self.progress = try redeem(alert?.textFields?.first?.text ?? "", id)
-                    self.navigationItem.rightBarButtonItem = nil
-                    self.refreshPreview()
-                    self.model.react()
-                    MarcoHaptics.success()
-                } catch { self.notice(error.localizedDescription) }
-            })
+        if pendingVoucher != nil {
+            pendingVoucher = nil
+            navigationItem.rightBarButtonItem?.title = "兑换"
+            refreshPreview()
+            return
         }
-        alert.addAction(UIAlertAction(title: "复制设备码", style: .default) { [weak self] _ in
-            do {
-                UIPasteboard.general.string = try DevicePasses.shared.deviceHash()
-                self?.notice("本机设备码已复制")
-            } catch { self?.notice("无法读取本机设备码，请解锁后重试") }
-        })
+        let alert = UIAlertController(title: "输入兑换码", message: "验证后可自选一只未解锁的伙伴，每台设备限一次。", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "输入或粘贴兑换码"
+            field.accessibilityIdentifier = "marco.buddy.voucher"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.spellCheckingType = .no
+            field.clearButtonMode = .whileEditing
+        }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        let next = UIAlertAction(title: "下一步", style: .default) { [weak self, weak alert] _ in
+            guard let self, let code = alert?.textFields?.first?.text else { return }
+            do {
+                try DevicePasses.shared.validateBuddy(code)
+                if self.progress.canChoose(self.previewID) {
+                    guard let first = self.presets.first(where: { !self.progress.canChoose($0) }) else { return }
+                    self.previewID = first
+                }
+                self.pendingVoucher = code
+                self.navigationItem.rightBarButtonItem?.title = "取消"
+                self.refreshPreview()
+                UIAccessibility.post(notification: .layoutChanged, argument: self.detail)
+            } catch { self.notice(error.localizedDescription) }
+        }
+        alert.addAction(next)
+        alert.preferredAction = next
+        present(alert, animated: true)
+    }
+
+    private func confirmRedemption(_ code: String) {
+        let id = previewID
+        guard !privateSpace, progress.bonus == nil, !progress.canChoose(id) else { return }
+        let title = "兑换「\(UserProfile.presetAvatarDisplayName(for: id))」？"
+        let alert = UIAlertController(title: title, message: "确认后将使用本机唯一的额外名额，无法更换兑换对象。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "再看看", style: .cancel))
+        alert.addAction(UIAlertAction(title: "确认兑换", style: .default) { [weak self] _ in
+            guard let self, let redeem = self.redeem else { return }
+            do {
+                self.progress = try redeem(code, id)
+                self.pendingVoucher = nil
+                self.navigationItem.rightBarButtonItem = nil
+                self.refreshPreview()
+                self.model.react()
+                MarcoHaptics.success()
+            } catch { self.notice(error.localizedDescription) }
+        })
         present(alert, animated: true)
     }
 
@@ -563,6 +613,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     }
 
     @objc private func confirmChoice() {
+        if let pendingVoucher { confirmRedemption(pendingVoucher); return }
         guard progress.canChoose(previewID), previewID != progress.selected else { return }
         if onSelect(previewID) { MarcoHaptics.success() }
         dismiss(animated: true)
@@ -3622,9 +3673,9 @@ private final class MineCompanionCell: UITableViewCell {
 
     }
 
-    func reveal(_ id: String, done: @escaping () -> Void) {
+    func reveal(_ id: String, replay: Bool = false, done: @escaping () -> Void) {
         guard let slot = UserProfile.presetAvatarIds.firstIndex(of: id) else { done(); return }
-        companion.unwrap(into: slot + 1, completion: done)
+        companion.unwrap(into: slot + 1, replay: replay, completion: done)
     }
 
     @objc private func handleAvatarTap() {
@@ -5496,6 +5547,15 @@ public final class LibraryViewController: UIViewController,
             else { return false }
             self.refreshProfileCardGreetingSilently()
             return true
+        }
+        picker.replay = { [weak self] in
+            guard let self, self.store.isPrivacySpaceUnlocked == privateSpace,
+                  let first = progress.starter,
+                  let cell = self.tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? MineCompanionCell
+            else { return }
+            cell.reveal(first, replay: true) { [weak self] in
+                self?.refreshProfileCardGreetingSilently()
+            }
         }
         picker.redeem = { [weak self] code, id in
             guard let self, !self.store.isPrivacySpaceUnlocked else { throw MarcoError.invalidFormat("请在普通空间兑换") }

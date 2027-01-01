@@ -86,24 +86,45 @@ public struct BuddyDynamics {
             bones[10] = squat * bones[10]
         }
         if let t = walk {
-            let stride = t * 6 * Float.pi
-            let wave = sin(stride)
-            let weight = sin(Float.pi*t)
+            // The gaze leads the chest; the pelvis follows on the first
+            // planted step. Keep the feet under the centre of weight on landing.
             let floating = index == 6 || index == 8
-            let turn = smoothstep(0,0.38,t) * (1-smoothstep(0.76,1,t))
-            let swing = rotation(0.86*turn, yaw)
+            let stride = t * (floating ? 4 : 6) * Float.pi
+            let weight = smoothstep(0, 0.17, t) * (1 - smoothstep(0.81, 1, t))
+            let wave = sin(stride) * weight
+            let lift = (floating ? 7*sin(stride) : 4.6*abs(sin(stride))) * weight
+            func turn(_ start: Float, _ peak: Float, _ end: Float) -> Float {
+                smoothstep(start,peak,t) * (1 - smoothstep(end,1,t))
+            }
+            let hips = 0.79 * turn(0.09,0.46,0.79)
+            let chest = 0.70 * turn(0.04,0.37,0.72)
+            let gaze = 0.55 * turn(0,0.25,0.64)
+            let shift = Self.offset(V(2.8 * wave, lift, 0))
+            let body = shift * rotation(hips - 0.07*wave, yaw)
+            let torso = shift * rotation(chest + 0.075*wave, yaw)
+            let nod = around(anchors[2],rotation(0.035*wave,pitch))
+            let head = shift * rotation(gaze, yaw) * nod
             for i in bones.indices {
                 let sign: Float = i % 2 == 0 ? 1 : -1
-                if (3...8).contains(i) {
-                    let anchor = anchors[(i-3)%2+3]
-                    bones[i] = around(anchor, rotation(0.3*sign*wave, floating ? roll : pitch)) * bones[i]
+                var parent = body
+                switch i {
+                case 1: parent = torso
+                case 2,11: parent = head
+                case 3...8:
+                    let pivot = anchors[(i-3)%2+3]
+                    let beat: Float = floating ? 0.40 : 0.26
+                    let bend = rotation(beat*sign*wave,floating ? roll : pitch)
+                    parent = torso * around(pivot,bend)
+                case 9,10:
+                    parent = body * around(anchors[9],rotation(-0.19*wave,yaw))
+                case 12...17 where !floating:
+                    let foot = max(0,sign*wave)
+                    let rise = foot*(i < 14 ? 4 : 11) - lift*(i < 14 ? 0.35 : 1)
+                    let advance = sign*11*wave
+                    parent = body * Self.offset(V(0,rise,advance))
+                default: break
                 }
-                if i >= 12 && !floating {
-                    let lift = max(0,sign*wave)
-                    bones[i] = Self.offset(V(0, lift*(i < 14 ? 4 : 12), sign*12*wave)) * bones[i]
-                }
-                let bob = floating ? 9*wave : abs(wave)*5
-                bones[i] = Self.offset(V(0, bob*weight,0)) * swing * bones[i]
+                bones[i] = parent * bones[i]
             }
         }
         return bones

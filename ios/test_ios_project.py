@@ -325,6 +325,49 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn(prepare_ios.BUDDY_FONT, project)
         self.assertGreaterEqual(project.count(prepare_ios._pbx_id("bfile:" + prepare_ios.BUDDY_FONT)), 2)
 
+    def test_buddy_depth_and_eyelids(self) -> None:
+        for index in range(1, 9):
+            name = f"marco_companion_{index}"
+            mesh = (prepare_ios.ASSETS_DIR / f"{name}.dataset" / f"{name}.mesh").read_bytes()
+            offset = 8 + struct.unpack_from("<I", mesh, 4)[0]
+            surface, lids = [], []
+            while offset < len(mesh):
+                joint, kind, count, indices = struct.unpack_from("<BBHI", mesh, offset)
+                offset += 8
+                if joint == 10 and kind != 3:
+                    surface.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
+                elif joint == 13:
+                    lids.extend(struct.unpack_from("<3f", mesh, offset+48*n) for n in range(count))
+                offset += count*(72 if joint == 10 else 48) + indices*2
+            for y0, y1, depth in ((28, 66, 85), (-78, -39, 63)):
+                z = [z for x,y,z in surface if y0 <= y <= y1 and abs(x) < 24]
+                self.assertGreater(max(z) - min(z), depth, (index, y0))
+            self.assertGreater(len(lids), 300)
+            self.assertGreater(min(z for _,_,z in lids), 0, index)
+
+    def test_direct_buddy_code_issuer(self) -> None:
+        import base64
+        import secrets
+        from unittest.mock import patch
+        import issue_buddy as issuer
+        seed = secrets.token_bytes(32)
+        pub = issuer.ed.public_key_from_seed(seed)
+        with patch.object(issuer.lab, "read_ed25519_seed", return_value=(seed,pub)), \
+                patch.object(issuer.lab, "DEFAULT_PUBKEY_HEX", pub.hex()):
+            first = issuer.issue(Path("unused"))
+            second = issuer.issue(Path("unused"))
+            self.assertNotEqual(first, second)
+            with self.assertRaises(ValueError):
+                issuer.issue(Path("unused"), -1)
+        prefix, raw, sig = first.split(".")
+        self.assertEqual(prefix, "MMBUDDY1")
+        payload = base64.urlsafe_b64decode(raw+"==")
+        self.assertTrue(issuer.ed.verify(pub, b"marco-buddy-v1:"+payload, base64.urlsafe_b64decode(sig+"==")))
+        values = json.loads(payload)
+        self.assertEqual(set(values), {"v","id","extra","exp"})
+        self.assertEqual((values["v"], values["extra"], values["exp"]), (2,1,0))
+        self.assertRegex(values["id"], r"^[0-9a-f]{32}$")
+
     def test_buddy_paws_stay_planted_while_curling(self) -> None:
         for index in (1, 2, 3, 4, 5, 7):
             name = f"marco_companion_{index}"

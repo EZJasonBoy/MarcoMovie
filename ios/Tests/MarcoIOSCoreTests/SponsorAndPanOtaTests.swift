@@ -76,6 +76,61 @@ final class SponsorAndPanOtaTests: XCTestCase {
         XCTAssertThrowsError(try third.redeemBuddy(ticket, id: others[1], config: config))
     }
 
+    func testVoucherWithoutDevicePromptAndLegacyIsolation() throws {
+        func make(_ id: String, v: Int = 2, exp: Int = 0, extra: Int = 1) throws -> String {
+            let bytes = try JSONSerialization.data(withJSONObject: ["v":v, "id":id, "exp":exp, "extra":extra] as [String:Any])
+            let sig = try signing.signature(for: Data("marco-buddy-v1:".utf8) + bytes)
+            func enc(_ data: Data) -> String {
+                data.base64EncodedString().replacingOccurrences(of: "=", with: "")
+                    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+            }
+            return "MMBUDDY1." + enc(bytes) + "." + enc(sig)
+        }
+        let gate = try passes()
+        let id = String(repeating: "6a", count: 16)
+        let code = try make(id)
+        try gate.validateBuddy("兑换\n" + code.prefix(20) + " \n" + code.dropFirst(20))
+        XCTAssertNil(try gate.keychain.data(forAccount: "install_device_id"))
+        XCTAssertThrowsError(try gate.activate(code))
+        XCTAssertThrowsError(try gate.validateBuddy(make("malformed")))
+        XCTAssertThrowsError(try gate.validateBuddy(make(id,v: 1)))
+        XCTAssertThrowsError(try gate.validateBuddy(make(id,exp: 5)))
+        XCTAssertThrowsError(try gate.validateBuddy(make(id,extra: 2)))
+        XCTAssertThrowsError(try gate.validateBuddy(String(code.dropLast())))
+        let store = IOSStorageManager(storageDirectory: dir.appendingPathComponent("voucher"),
+            keychain: InMemoryKeychainStore(), buddyPasses: gate)
+        store.loadFromDisk()
+        let config = CmsConfig()
+        let first = try XCTUnwrap(store.drawMascot(config: config, inPrivateSpace: false))
+        let locked = UserProfile.presetAvatarIds.filter { $0 != first }
+        XCTAssertThrowsError(try store.redeemBuddy(code, id: first, config: config))
+        let progress = try store.redeemBuddy(code, id: locked[0], config: config)
+        XCTAssertEqual(progress.starter, first)
+        XCTAssertEqual(progress.selected, locked[0])
+        XCTAssertEqual(progress.bonus, locked[0])
+        XCTAssertThrowsError(try store.redeemBuddy(code, id: locked[1], config: config))
+        XCTAssertThrowsError(try store.redeemBuddy(make(String(id.reversed())), id: locked[1], config: config))
+    }
+
+    func testReturnTurnsInStagesWithoutFlattening() {
+        let rest = Array(repeating: matrix_identity_float4x4, count: 18)
+        for index in 1...8 {
+            let solver = BuddyDynamics(index: index)
+            let early = solver.performance(rest, wake: nil, walk: 0.14)
+            XCTAssertGreaterThan(early[2].columns.2.x, early[0].columns.2.x)
+            for frame in 0...60 {
+                let bones = solver.performance(rest, wake: nil, walk: Float(frame)/60)
+                for matrix in bones {
+                    XCTAssertEqual(simd_determinant(matrix), 1, accuracy: 0.001)
+                    if frame == 0 || frame == 60 {
+                        XCTAssertLessThan(simd_length(matrix.columns.3 - rest[0].columns.3), 0.001)
+                        XCTAssertLessThan(simd_length(matrix.columns.2 - rest[0].columns.2), 0.001)
+                    }
+                }
+            }
+        }
+    }
+
     func testSkinConservesVolumeAndFurSettles() {
         let rest = Array(repeating: matrix_identity_float4x4, count: 18)
         for i in 1...8 {

@@ -789,8 +789,13 @@ def projection(p,f,n):
         if idx==6:
             backdrop &= (r>242)&(r-b>=16)
             backdrop &= ~((abs(np.arange(w)-820)<135)&(np.arange(h)[:,None]<558))
+    # Bright eye glints, teeth and clothing are inside the silhouette.
+    # Riff's backlit shoulder needs an inset so it won't stretch a bright
+    # rim along the full depth of the arm when the shoulder turns.
+    if idx==1:
+        backdrop |= (r>162)&(g>144)&(b>140)&(np.arange(h)[:,None]>660)
     mask = binary_fill_holes(binary_closing(~backdrop,iterations=3))
-    valid = distance_transform_edt(mask) > (6 if idx==1 else 3)
+    valid = distance_transform_edt(mask) > (12 if idx==1 else 3)
     _, (row,col) = distance_transform_edt(~valid,return_indices=True)
     u,v = p[:,0]/scale+cx, cy-p[:,1]/scale
     i,j = np.clip(v.astype(int),0,h-1),np.clip(u.astype(int),0,w-1)
@@ -801,13 +806,45 @@ def projection(p,f,n):
     def visible(x,y,z):
         hit = tree.ray_cast((x,y,280),(0,0,-1))[0]
         return hit is None or hit.z-z<2.8
-    seen = np.array([visible(*pt) for pt in p]) & (n[:,2]>-.12)
-    tex = seen[f].sum(axis=-1)>=2
+    seen = np.array([visible(*pt) for pt in p]) & (n[:,2]>-.04)
+    if idx in (1,3,4,5,7):
+        # Suppress grazing projection of the bright belly onto the flanks.
+        seen &= (p[:,1]>-7) | (n[:,2]>.19) | (p[:,2]>20)
+    # Never project a silhouette across the crease of an occluded surface.
+    # A discontinuous UV jump shows up as another face or a pale streak in profile.
+    uv_pixels = np.stack([u,v],axis=-1)
+    jump = np.linalg.norm(uv_pixels[f]-uv_pixels[f[:,[1,2,0]]],axis=-1)
+    edge = np.linalg.norm(p[f]-p[f[:,[1,2,0]]],axis=-1)/scale
+    tex = (seen[f].sum(axis=-1)>=2) & np.all(jump < edge*1.8 + 4,axis=1)
     sample = im[v.astype(int),u.astype(int)].astype(float)
     return target,tex,sample
 
 
-def dye(p,n,sample):
+def round_sections(p,f):
+    # Add real volume in depth rather than widening the image plane. Each
+    # character has independent occiput, rib cage and paw proportions.
+    x,y,z = p.T
+    skull,rib,paw = [(0,0,0),(.28,.32,.17),(.16,.23,.12),(.18,.21,.19),
+                     (.25,.35,.18),(.20,.28,.14),(.09,.12,.08),(.23,.32,.18),(.21,.24,.12)][idx]
+    neck = fade(y,-21,24)
+    pelvis = fade(y,-118,-73)
+    core = fade(abs(x),93,46)
+    gain = (skull*neck+(1-neck)*(rib*pelvis+paw*(1-pelvis)))*(.36+.64*core)
+    # Carry more of the new volume behind the ears, so a raised paw can
+    # still pass in front of the chest and lids can close on the socket.
+    z0 = -6*(1-neck)
+    depth = z0+(z-z0)*(1+gain*(.49+.76*fade(z,17,-25)))
+    if idx==8:
+        depth = z+(depth-z)*fade(abs(x),75,43)
+    p = vec(x,y,depth)
+    normal = unit(np.cross(p[f[:,1]]-p[f[:,0]],p[f[:,2]]-p[f[:,0]]))
+    ns = np.zeros_like(p)
+    for j in range(3):
+        np.add.at(ns,f[:,j],normal)
+    return p,unit(ns)
+
+
+def dye(p,n,sample,f,front,adjacency,degree):
     x,y,z = p.T
     dyes = ['','453e43','72bdae','4384cc','da554a','995cb3','faf5f1','64ab6d','403957']
     c = rgb(dyes[idx])+np.zeros_like(p)
@@ -822,9 +859,38 @@ def dye(p,n,sample):
         c = lerp(c,lerp('302e32','e4dacd',check),fade(y,39,56))
     if idx==8:
         c = lerp(c,'75486f',fade(abs(x),45,78)*fade(y,25,-3))
-    # Blend the foreshortened material at the seam only. Never stamp the
-    # eyes or face a second time on the back of the skull.
-    return lerp(c,sample,fade(n[:,2],-.54,.07)*fade(z,-63,-12))
+    # Wrap material cues around the volume independently of the camera.
+    # No facial detail can be copied onto a rear-facing vertex.
+    az = np.arctan2(x,z)
+    if idx==2:
+        strap = fade(y,33,41)*fade(y,63,55)
+        c = lerp(c,'cb3576',strap*.87)
+    if idx==4:
+        c = lerp(c,'22888f',fade(y,-33,-25)*fade(y,-6,-14)*fade(abs(x),59,37))
+        c = lerp(c,'302430',fade(y,53,85)*fade(abs(x),71,39)*fade(z,-9,32))
+    if idx in (1,5,8):
+        c = lerp(c,'302934',fade(y,-21,-16)*fade(y,-2,-8)*fade(abs(x),52,35))
+    if idx==7:
+        c = lerp(c,'594332',fade(y,68,75)*fade(y,91,84))
+        band = fade(abs(y+.65*x+50),10,5)*fade(abs(x),53,35)
+        c = lerp(c,'8d6640',band*fade(y,-103,-87))
+    grain = np.sin(az*113+y*.3+np.sin(y*.57))*np.sin(y*2.1+np.cos(az*26))
+    c = c*(1+.037*grain[:,None])
+    # Continue the border colours over the actual mesh, never across the
+    # space between an arm and the torso. Diffuse only from the visible seam.
+    border = np.zeros(len(p),bool)
+    border[f[front].ravel()] = True
+    under = np.zeros(len(p),bool)
+    under[f[~front].ravel()] = True
+    border &= under
+    dye = c.copy()
+    dye[border] = sample[border]
+    for _ in range(32):
+        dye = .965*(adjacency@dye)/degree+.035*c
+        dye[border] = sample[border]
+    if idx==6:
+        dye = lerp(dye,c,fade(z,-8,-38)*fade(y,42,63))
+    return dye
 
 
 def groom(p,f,n,c,weights):
@@ -915,8 +981,9 @@ def make(i,save=False):
             f = np.vstack([f,faces+len(p)])
             p,n = np.vstack([p,membrane]),np.vstack([n,normals])
     uv,front,sample = projection(p,f,n)
-    layers = eyelids(p,f)
     weights = paint_weights(p)
+    p,n = round_sections(p,f)
+    layers = eyelids(p,f)
     # Relax across mesh neighbours, never through empty space between the
     # hand and cheek, or across the gap between two legs.
     adjacency = coo_matrix((np.ones(f.size),(f.ravel(),f[:,[1,2,0]].ravel())),shape=(len(p),len(p))).tocsr()
@@ -924,10 +991,15 @@ def make(i,save=False):
     degree = np.maximum(1,np.asarray(adjacency.sum(axis=1)))
     for _ in range(7):
         weights = .43*weights+.57*(adjacency@weights)/degree
-    c = dye(p,n,sample)
-    add(1,p,f[front],n,uv,np.full_like(p,255),weights)
+    c = dye(p,n,sample,f,front,adjacency,degree)
+    # Wrap the baked front lighting into the shaded sides at grazing angles.
+    shade = 1-.12*fade(n[:,2],.54,.04)
+    add(1,p,f[front],n,uv,255*np.broadcast_to(shade[:,None],p.shape),weights)
     add(MATTE,p,f[~front],n,uv,c,weights)
-    groom(p,f,n,lerp(c,sample,fade(n[:,2],-.08,.32)),weights)
+    coat = c.copy()
+    visible = np.unique(f[front])
+    coat[visible] = sample[visible]
+    groom(p,f,n,coat,weights)
     export()
     if save:
         save_studio()

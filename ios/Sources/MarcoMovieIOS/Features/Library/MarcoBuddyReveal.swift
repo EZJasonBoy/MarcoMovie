@@ -77,6 +77,7 @@ final class MarcoBuddyReveal: UIView {
         gift.configure(index: 0)
         buddy.configure(index: index)
         for model in [gift, buddy] {
+            model.drivenByCeremony = true
             model.isUserInteractionEnabled = false
             model.isAccessibilityElement = false
             addSubview(model)
@@ -89,6 +90,7 @@ final class MarcoBuddyReveal: UIView {
         instruction.adjustsFontSizeToFitWidth = true
         instruction.minimumScaleFactor = 0.7
         addSubview(instruction)
+        skip.accessibilityIdentifier = "marco.buddy.advance"
         skip.setTitle("跳过动画", for: .normal)
         skip.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
         skip.addTarget(self, action: #selector(advance), for: .touchUpInside)
@@ -238,15 +240,19 @@ final class MarcoBuddyReveal: UIView {
     }
 
     private func sampleWake(_ t: CGFloat) {
-        veil.alpha = 1 - curve(t, 0, 0.25)
+        // Remove the static frost completely before the first head lift.
+        veil.alpha = 1 - curve(t, 0, 0.14)
+        if t >= 0.14 { veil.isHidden = true }
         instruction.alpha = 1 - curve(t, 0, 0.18)
-        let leave = curve(t, 3.92, 1.43)
+        // Let the head lead, then travel. Finish the turn while the face is
+        // still large enough to read, before settling into the profile.
+        let leave = curve(t, 4.10, 1.25)
         title.alpha = 1 - curve(t, 3.57, 0.55)
         backdrop.alpha = 1 - leave
         glow.opacity = Float(1-leave)
-        travel(buddy, 1-leave, 0)
+        travel(buddy, 1-leave, 0.065 * sin(.pi * leave))
         if t <= 2.36 {
-            buddy.perform(.wake, at: Float(t / 2.36))
+            if t >= 0.14 { buddy.perform(.wake, at: Float((t - 0.14) / 2.22)) }
         } else if t <= 3.92 {
             buddy.perform(.greet, at: Float((t - 2.36) / 1.56))
         } else {
