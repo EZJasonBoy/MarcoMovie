@@ -142,6 +142,26 @@ final class SponsorAndPanOtaTests: XCTestCase {
             "panShares":rows]
         return try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: feed), preferIos14: compat)
     }
+    func testGithubOnlyHasNoSecretsAndChecksDeclaredSize() async throws {
+        let payload = ipa
+        OTATransport.reply = { request in
+            XCTAssertEqual(request.url?.host, "github.com")
+            for key in ["Authorization", "X-Device-Hash", "Cookie"] {
+                XCTAssertNil(request.value(forHTTPHeaderField: key))
+            }
+            return (200, [:], payload)
+        }
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        let path = try await service.downloadUpdate(release(true), to: dir, storage: store, passes: passes(), githubOnly: true)
+        XCTAssertEqual(try Data(contentsOf: path), payload)
+        let url = try XCTUnwrap(release().channels?.githubUrl?.absoluteString)
+        let asset: [String:Any] = ["name":file, "browser_download_url":url, "digest":"sha256:"+sha, "size":payload.count]
+        let item: [String:Any] = ["tag_name":"ios-v1.2.3", "assets":[asset]]
+        let releases = try JSONSerialization.data(withJSONObject: [item])
+        let direct = try AppUpdateService.parseGithubReleasesJson(releases, preferIos14: false)
+        XCTAssertEqual(direct.channels?.size, Int64(payload.count))
+    }
+
     func testDeviceLimitQuarkOfflineThenBaiduWhenAdvertised() async throws {
         let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
         try store.setNetdiskCredential("__pus=fixture_session_01234567890123", for: "quark")

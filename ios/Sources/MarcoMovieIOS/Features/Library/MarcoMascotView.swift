@@ -156,8 +156,18 @@ final class MarcoMascotView: UIView {
 
     func perform(_ motion: Motion, at progress: Float) {
         idle?.invalidate()
+        cover.isHidden = true
         rig?.pose(motion, progress, drag: 0)
         stage.setNeedsDisplay()
+    }
+
+    func holdCurrentPose() -> UIImage {
+        let frame = still()
+        cover.frame = bounds
+        cover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        cover.image = frame
+        cover.isHidden = false
+        return frame
     }
 
     func still() -> UIImage {
@@ -250,6 +260,7 @@ final class MarcoMascotView: UIView {
         link?.invalidate()
         link = nil
         guard visible else { stopMotion(); return }
+        if keepsFirstFrame { layoutIfNeeded(); holdFrame() }
         action = next
         start = CACurrentMediaTime()
         let timer = CADisplayLink(target: self, selector: #selector(tick))
@@ -504,8 +515,10 @@ private final class CompanionRig {
         }
         var closure = CGFloat(row(0).x)
         if motion == .wake {
-            let sleepy = min(1, max(0, 1 - (t - 0.18) * 3.1))
-            closure = CGFloat(max(sleepy, 1 - abs(t - 0.54) * 9, 1 - abs(t - 0.78) * 16))
+            let sleepy: Float = min(1, max(0, 1 - (t - 0.18) * 3.1))
+            let slowBlink: Float = 1 - abs(t - 0.54) * 9
+            let quickBlink: Float = 1 - abs(t - 0.78) * 16
+            closure = CGFloat(max(sleepy, max(slowBlink, quickBlink)))
         }
         if let eyelidSurface, eyelidShapes.targets.count == 2 {
             eyelidSurface.isHidden = closure <= 0.002

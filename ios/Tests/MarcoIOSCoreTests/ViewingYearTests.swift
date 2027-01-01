@@ -178,6 +178,23 @@ final class ViewingYearTests: XCTestCase {
         XCTAssertTrue(months.contains(.month(year: 2026, month: 1)))
     }
 
+    #if DEBUG
+    func testOriginalShareSurvivesTenLinkDetailLimit() throws {
+        let client = CmsClient(timeoutSeconds: 6)
+        let links = (1...16).map { "https://pan.quark.cn/s/fixture000\($0)" }
+        var video = CmsVideo(id: "many-shares", title: "多线路")
+        video.lines = [CmsLine(id: "q", name: "夸克", episodes: links.map { CmsEpisode(name: "正片", url: $0) })]
+        let original = client.shareOrderForTesting(video, historyLineID: "")
+        XCTAssertEqual(original.count, 10)
+        let omitted = try XCTUnwrap(links.first { !original.contains($0) })
+        let pinned = client.shareOrderForTesting(video, historyLineID: "q|" + omitted)
+        XCTAssertEqual(pinned.first, omitted)
+        XCTAssertEqual(pinned.count, 10)
+        let stale = client.shareOrderForTesting(video, historyLineID: "q|https://pan.quark.cn/s/stale")
+        XCTAssertTrue(stale.allSatisfy { links.contains($0) })
+    }
+    #endif
+
     func testOriginalSiteAndRouteResumeResolution() throws {
         let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("marco_resume_test_\(UUID().uuidString)")
         let suite = "marco_resume_suite_\(UUID().uuidString)"

@@ -3529,7 +3529,8 @@ public final class CmsClient: @unchecked Sendable {
         site rawSite: CmsSite,
         video: CmsVideo,
         storage: IOSStorageManager? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        historyLineID: String = ""
     ) async throws -> CmsVideo {
         let site = await materializeEffectiveSite(rawSite, storage: storage)
         if !video.id.isEmpty,
@@ -3563,9 +3564,9 @@ public final class CmsClient: @unchecked Sendable {
         }
 
         // Unified 11-drive cloud-share expansion pipeline across ALL engines!
-        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage, site: site)
+        let (expanded, hadTransientShareError) = await expandMmShareLines(detailed, storage: storage, site: site, historyLineID: historyLineID)
         let sorted = sortDetailLines(expanded, storage: storage)
-        if !video.id.isEmpty {
+        if historyLineID.isEmpty && !video.id.isEmpty {
             storeDetailCache(site: site, videoId: video.id, video: sorted, hadTransientShareError: hadTransientShareError)
         }
         return sorted
@@ -4114,16 +4115,29 @@ public final class CmsClient: @unchecked Sendable {
         return (finalUrl, provider)
     }
 
+    #if DEBUG
+    func shareOrderForTesting(_ video: CmsVideo, historyLineID: String) -> [String] {
+        collectPrioritizedShareTargets(from: video, storage: nil, historyLineID: historyLineID).map { $0.canonicalUrl }
+    }
+    #endif
+
     private func collectPrioritizedShareTargets(
         from video: CmsVideo,
-        storage: IOSStorageManager?
+        storage: IOSStorageManager?,
+        historyLineID: String = ""
     ) -> [PrioritizedShareTarget] {
         var uniqueShares: [PrioritizedShareTarget] = []
+        var preferred: String?
         var seenShares = Set<String>()
         for line in video.lines {
             for ep in line.episodes {
                 guard let resolved = Self.canonicalShareTarget(for: ep, lineName: line.name) else {
                     continue
+                }
+                // Pin only links returned by this site's fresh detail. Never fetch
+                // a URL from the history record itself, including imported records.
+                if !historyLineID.isEmpty && historyLineID == "\(line.id)|\(resolved.canonicalUrl)" {
+                    preferred = resolved.canonicalUrl
                 }
                 if seenShares.insert(resolved.canonicalUrl).inserted {
                     uniqueShares.append(
@@ -4158,6 +4172,10 @@ public final class CmsClient: @unchecked Sendable {
             let aIdx = driveOrder.firstIndex(of: a.provider) ?? 99
             let bIdx = driveOrder.firstIndex(of: b.provider) ?? 99
             return aIdx < bIdx
+        }
+        if let preferred, let idx = uniqueShares.firstIndex(where: { $0.canonicalUrl == preferred }) {
+            let origin = uniqueShares.remove(at: idx)
+            uniqueShares.insert(origin, at: 0)
         }
         return Array(uniqueShares.prefix(Self.maxExpandedSharesPerDetail))
     }
@@ -4377,9 +4395,10 @@ public final class CmsClient: @unchecked Sendable {
     public func expandMmShareLines(
         _ video: CmsVideo,
         storage: IOSStorageManager? = nil,
-        site: CmsSite? = nil
+        site: CmsSite? = nil,
+        historyLineID: String = ""
     ) async -> (video: CmsVideo, hadTransientError: Bool) {
-        let cappedShares = collectPrioritizedShareTargets(from: video, storage: storage)
+        let cappedShares = collectPrioritizedShareTargets(from: video, storage: storage, historyLineID: historyLineID)
         guard !cappedShares.isEmpty else {
             return (video, false)
         }
@@ -4650,11 +4669,12 @@ public final class CmsClient: @unchecked Sendable {
         site: CmsSite,
         video: CmsVideo,
         storage: IOSStorageManager? = nil,
-        forceRefresh: Bool = false
+        forceRefresh: Bool = false,
+        historyLineID: String = ""
     ) async throws -> CmsVideo {
         let primaryError: Error?
         do {
-            let detailed = try await fetchDetail(site: site, video: video, storage: storage, forceRefresh: forceRefresh)
+            let detailed = try await fetchDetail(site: site, video: video, storage: storage, forceRefresh: forceRefresh, historyLineID: historyLineID)
             if !detailed.lines.isEmpty && detailed.lines.contains(where: { !$0.episodes.isEmpty }) {
                 return detailed
             }
@@ -4679,7 +4699,7 @@ public final class CmsClient: @unchecked Sendable {
                 return WorkAggregationService.isSameWorkIdentity(targetIdentity, candIdentity)
             }
             if let matched = strictMatches.first {
-                if let recovered = try? await fetchDetail(site: site, video: matched, storage: storage),
+                if let recovered = try? await fetchDetail(site: site, video: matched, storage: storage, forceRefresh: forceRefresh, historyLineID: historyLineID),
                    !recovered.lines.isEmpty
                 {
                     return recovered

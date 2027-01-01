@@ -42,7 +42,6 @@ final class MarcoBuddyReveal: UIView {
         layer.addSublayer(glow)
         gift.configure(index: 0)
         buddy.configure(index: index)
-        buddy.keepsFirstFrame = false
         for model in [gift, buddy] {
             model.isUserInteractionEnabled = false
             model.isAccessibilityElement = false
@@ -166,7 +165,7 @@ final class MarcoBuddyReveal: UIView {
         let rise = curve(t, 2.78, 0.82)
         if rise > 0 && !veil.ready {
             buddy.perform(.wake, at: 0)
-            veil.prepare(buddy.still())
+            veil.prepare(buddy.holdCurrentPose())
         }
         gift.alpha = 1 - curve(t, 2.89, 0.55)
         gift.center.y += side * 0.18 * rise

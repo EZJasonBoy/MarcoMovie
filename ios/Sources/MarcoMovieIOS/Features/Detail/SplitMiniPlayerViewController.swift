@@ -5106,7 +5106,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 (item.originSubscription.isEmpty || $0.subscriptionId == item.originSubscription) &&
                 (item.depotFingerprint == nil || WatchHistoryItem.fingerprint($0.id) == item.depotFingerprint)
             }
-            func current() -> Bool {
+            @MainActor func current() -> Bool {
                 !Task.isCancelled && self?.detailFetchGeneration == generation &&
                 self?.historyResolving == true && store.isPrivacySpaceUnlocked == space
             }
@@ -5138,7 +5138,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 guard current(), let (site, depot) = match else { continue }
                 foundSite = true
                 guard let result = try? await store.cmsClient.fetchDetailWithSameSiteRecovery(
-                    site: site, video: seed, storage: store.storage, forceRefresh: true), current(),
+                    site: site, video: seed, storage: store.storage, forceRefresh: true, historyLineID: item.lineId), current(),
                     let route = PlaybackLineSelectionResolver.resumeTarget(in: result.lines, history: item)
                 else { continue }
                 guard let self, current(), depot.isEmpty || store.allSelectableDepotOptions().contains(where: { $0.id == depot }) else { return }

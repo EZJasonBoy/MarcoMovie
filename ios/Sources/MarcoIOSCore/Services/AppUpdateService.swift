@@ -1979,8 +1979,7 @@ public final class AppUpdateService: @unchecked Sendable {
                     .replacingOccurrences(of: "sha256:", with: "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                     .lowercased()
-                candidates.append(
-                    AppUpdateRelease(
+                var release = AppUpdateRelease(
                         version: cleanVer,
                         buildNumber: 0,
                         releaseNotes: (item["body"] as? String) ?? "",
@@ -1989,7 +1988,11 @@ public final class AppUpdateService: @unchecked Sendable {
                         mandatory: false,
                         publishedAt: (item["published_at"] as? String) ?? ""
                     )
-                )
+                if let bytes = (asset["size"] as? NSNumber)?.int64Value, bytes > 0 {
+                    release.channels = UpdateChannels(size: bytes, file: name, sponsorUrl: nil,
+                                                      githubUrl: url, panShares: [])
+                }
+                candidates.append(release)
                 break
             }
         }

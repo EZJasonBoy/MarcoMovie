@@ -3486,7 +3486,7 @@ private final class MineCompanionCell: UITableViewCell {
     static let reuseIdentifier = "MineCompanionCell"
 
     private let companion = MarcoMascotView(frame: .zero)
-    private let picker = MarcoSecondaryGlassButton(title: "选伙伴", symbolName: "pawprint.fill")
+    private let picker = MarcoSecondaryGlassButton(title: "MarcoBuddy", symbolName: "pawprint.fill")
     private let edit = UIButton(type: .system)
     private let greetingIconView = UIImageView()
     private let greetingLabel = UILabel()
@@ -3602,6 +3602,7 @@ private final class MineCompanionCell: UITableViewCell {
         let index = progress.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }
         companion.configure(index: index.map { $0 + 1 } ?? 0)
         picker.setContent(title: "MarcoBuddy", symbolName: unopened ? "gift.fill" : "pawprint.fill")
+        picker.accessibilityLabel = unopened ? "领取 MarcoBuddy" : "切换 MarcoBuddy"
         photoView.image = photo
         photoView.isHidden = photo == nil
         edit.setImage(photo == nil ? UIImage(systemName: "pencil") : nil, for: .normal)
