@@ -12984,12 +12984,17 @@ public final class HomeViewController: UIViewController,
             video = demoVideo
         }
         #endif
+        if autoResume {
+            let mini = SplitMiniPlayerViewController.resuming(item, store: store, site: site, video: video)
+            MarcoZoomTransitionHelper.push(mini, on: navigationController, from: { [weak sourceView] in sourceView })
+            return
+        }
         let detail = VideoDetailViewController(
             store: store,
             site: site,
             video: video,
             initialSources: [],
-            autoResumeHistory: autoResume ? item : nil
+            autoResumeHistory: nil
         )
         MarcoZoomTransitionHelper.push(
             detail,

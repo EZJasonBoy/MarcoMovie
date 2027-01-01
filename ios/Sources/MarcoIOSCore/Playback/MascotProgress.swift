@@ -9,6 +9,7 @@ public struct MascotProgress: Codable, Equatable, Sendable {
     public private(set) var starter: String?
     public private(set) var selected: String?
     public private(set) var milliseconds: Int
+    public private(set) var bonus: String?
     private var inheritedTier: Int?
     private var tier: Int {
         inheritedTier ?? Self.milestones.prefix { milliseconds >= $0 * 3_600_000 }.count
@@ -18,7 +19,7 @@ public struct MascotProgress: Codable, Equatable, Sendable {
         self.milliseconds = max(0, milliseconds)
     }
 
-    private enum CodingKeys: String, CodingKey { case starter, selected, milliseconds }
+    private enum CodingKeys: String, CodingKey { case starter, selected, milliseconds, bonus }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -26,11 +27,12 @@ public struct MascotProgress: Codable, Equatable, Sendable {
         if let first = try values.decodeIfPresent(String.self, forKey: .starter),
            UserProfile.presetAvatarIds.contains(first) {
             starter = first
+            bonus = try values.decodeIfPresent(String.self, forKey: .bonus)
             selected = try values.decodeIfPresent(String.self, forKey: .selected) ?? first
         }
     }
 
-    // Only one draw per install. Private mode may keep a different active
+    // Only one draw per device binding. Private mode may keep a different active
     // character without copying the public watch total or active selection.
     func snapshot(privateChoice: Self? = nil) -> Self {
         var copy = self
@@ -53,7 +55,7 @@ public struct MascotProgress: Codable, Equatable, Sendable {
 
     public func canChoose(_ id: String) -> Bool {
         guard let starter else { return false }
-        if id == starter { return true }
+        if id == starter || (id == bonus && UserProfile.presetAvatarIds.contains(id)) { return true }
         guard let hours = hoursRequired(for: id) else { return false }
         return Self.milestones.prefix(tier).contains(hours)
     }
@@ -64,6 +66,26 @@ public struct MascotProgress: Codable, Equatable, Sendable {
         starter = UserProfile.presetAvatarIds.randomElement()
         selected = starter
         return starter
+    }
+
+    struct Binding: Codable {
+        let starter: String
+        let bonus: String?
+    }
+
+    mutating func restore(_ binding: Binding) {
+        guard UserProfile.presetAvatarIds.contains(binding.starter) else { return }
+        starter = binding.starter
+        bonus = binding.bonus.flatMap { UserProfile.presetAvatarIds.contains($0) ? $0 : nil }
+        if selected == nil || !canChoose(selected ?? "") { selected = starter }
+    }
+
+    mutating func grant(_ id: String) throws {
+        guard starter != nil, bonus == nil, UserProfile.presetAvatarIds.contains(id), !canChoose(id) else {
+            throw MarcoError.invalidFormat("请先领取 MarcoBuddy，每台设备只能额外兑换一只未解锁的 Buddy。")
+        }
+        bonus = id
+        selected = id
     }
 
     mutating func choose(_ id: String) -> Bool {

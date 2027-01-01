@@ -2,6 +2,7 @@
 import Foundation
 import XCTest
 import CryptoKit
+import simd
 @testable import MarcoIOSCore
 
 private final class OTATransport: URLProtocol, @unchecked Sendable {
@@ -52,6 +53,49 @@ final class SponsorAndPanOtaTests: XCTestCase {
         try obj.activate(code())
         return obj
     }
+    func testDrawRestoredFromSameDeviceAndOnlyOneBonus() throws {
+        let gate = try passes()
+        func install(_ name: String) -> IOSStorageManager {
+            let store = IOSStorageManager(storageDirectory: dir.appendingPathComponent(name),
+                keychain: InMemoryKeychainStore(), buddyPasses: gate)
+            store.loadFromDisk()
+            return store
+        }
+        let config = CmsConfig()
+        let first = try XCTUnwrap(install("first").drawMascot(config: config, inPrivateSpace: false))
+        let fresh = install("second")
+        XCTAssertNil(fresh.drawMascot(config: config, inPrivateSpace: false))
+        XCTAssertEqual(fresh.mascotProgress(config: config).starter, first)
+        let others = UserProfile.presetAvatarIds.filter { $0 != first }
+        let ticket = try code("marco-buddy-v1:", buddy: gate.deviceHash())
+        XCTAssertThrowsError(try fresh.redeemBuddy(ticket, id: first, config: config))
+        let grant = try fresh.redeemBuddy(ticket, id: others[0], config: config)
+        XCTAssertEqual(grant.selected, others[0])
+        let third = install("third")
+        XCTAssertEqual(third.mascotProgress(config: config).bonus, others[0])
+        XCTAssertThrowsError(try third.redeemBuddy(ticket, id: others[1], config: config))
+    }
+
+    func testSkinConservesVolumeAndFurSettles() {
+        let rest = Array(repeating: matrix_identity_float4x4, count: 18)
+        for i in 1...8 {
+            var solver = BuddyDynamics(index: i)
+            let curl = solver.performance(rest, wake: 0, walk: nil)
+            XCTAssertLessThan(curl[0].columns.3.y, -10)
+            _ = solver.step(rest, at: 0)
+            var pose = solver.step(curl, at: 1.0/60)
+            XCTAssertEqual(simd_determinant(pose.skin[3]), 1, accuracy: 0.001)
+            XCTAssertNotEqual(pose.skin[3].columns.0, curl[3].columns.0)
+            if i != 2 && i != 6 {
+                XCTAssertGreaterThan(simd_distance(pose.tips[2].columns.3, pose.skin[2].columns.3), 0.001)
+            }
+            for frame in 2...60 { pose = solver.step(curl, at: Double(frame)/60) }
+            XCTAssertLessThan(simd_distance(pose.tips[2].columns.3, pose.skin[2].columns.3), 0.001)
+            let reset = solver.step(rest, at: 12)
+            XCTAssertEqual(reset.tips[2].columns.3, rest[2].columns.3)
+        }
+    }
+
     func testSignatureIsolationDeviceAndRedirect() throws {
         let gate = try passes()
         for platform in ["ios","iphone","ipad","all"] {
@@ -98,6 +142,46 @@ final class SponsorAndPanOtaTests: XCTestCase {
             "panShares":rows]
         return try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: feed), preferIos14: compat)
     }
+    func testDeviceLimitQuarkOfflineThenBaiduWhenAdvertised() async throws {
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        try store.setNetdiskCredential("__pus=fixture_session_01234567890123", for: "quark")
+        try store.setNetdiskCredential("BDUSS=fixture_session_01234567890123", for: "baidu")
+        let archive = zip(file)
+        let name = "MarcoMovie-1.2.3-ios-unsigned-ota.zip"
+        let old = "MarcoMovie-1.1.0-ios-unsigned-ota.zip"
+        let folder = "/MarcoMovie更新包/"
+        var transferred = false
+        let calls = ["403","quark","save","prune"].map { expectation(description: $0) }
+        OTATransport.reply = { request in
+            let u = request.url!
+            if u.host == "marcotv.wlj9919.top" { calls[0].fulfill(); return (403,[:], Data()) }
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            if u.host?.hasSuffix("quark.cn") == true { calls[1].fulfill(); return (503,[:],Data()) }
+            var body: [String:Any] = ["errno":0]
+            switch u.path {
+            case "/s/1Example": return (200,[:],Data("page".utf8))
+            case "/share/list":
+                body["uk"] = 101
+                body["share_id"] = 202
+                body["list"] = [["server_filename":name, "isdir":0, "fs_id":11] as [String:Any]]
+            case "/api/gettemplatevariable": body["result"] = ["bdstoken":"local"]
+            case "/api/list":
+                let row: [String:Any] = ["server_filename":old, "path":folder+old, "isdir":0, "fs_id":33]
+                let fresh: [String:Any] = ["server_filename":name, "path":folder+name, "isdir":0, "fs_id":44]
+                body["list"] = transferred ? [row,fresh] : [row]
+            case "/share/transfer": transferred = true; calls[2].fulfill()
+            case "/api/filemetas": body["info"] = [["dlink":"https://pan.baidu.com/archive"]]
+            case "/archive": return (200,[:],archive)
+            case "/api/filemanager": calls[3].fulfill()
+            default: XCTFail("Unexpected request \(u.path)"); throw URLError(.badURL)
+            }
+            return (200,[:],try JSONSerialization.data(withJSONObject: body))
+        }
+        let path = try await service.downloadUpdate(release(true), to: dir, storage: store, passes: passes())
+        XCTAssertEqual(try Data(contentsOf: path), ipa)
+        await fulfillment(of: calls, timeout: 2, enforceOrder: true)
+    }
+
     func testConditionalBaiduAndCompat() throws {
         let regular = try XCTUnwrap(release().channels)
         XCTAssertEqual(regular.title, "夸克网盘极速更新")

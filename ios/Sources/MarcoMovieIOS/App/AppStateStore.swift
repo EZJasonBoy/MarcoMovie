@@ -1080,9 +1080,9 @@ public final class AppStateStore {
 
     /// Read-only sub-depot site peek that populates `cachedDepotSwitchByKey` without mutating
     /// persisted subscriptions, `activeSite`, script hosts, or broadcasting `.marcoStateDidChange`.
-    public func peekSitesInDepotOption(_ option: SelectableDepotOption) async -> [CmsSite] {
+    public func peekSitesInDepotOption(_ option: SelectableDepotOption, refreshingOrigin: Bool = false) async -> [CmsSite] {
         let alreadyLoaded = sitesInDepotOption(option)
-        if !alreadyLoaded.isEmpty {
+        if !refreshingOrigin && !alreadyLoaded.isEmpty {
             return alreadyLoaded
         }
         guard let depot = option.depot else { return [] }
@@ -1093,7 +1093,7 @@ public final class AppStateStore {
         let cleanDepotUrl = depot.url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanDepotUrl.isEmpty else { return [] }
         let cacheKey = Self.depotSwitchCacheKey(subscriptionId: sub.id, depotUrl: cleanDepotUrl)
-        if let cached = cachedDepotSwitchByKey[cacheKey] {
+        if !refreshingOrigin, let cached = cachedDepotSwitchByKey[cacheKey] {
             return cached.sites.filter { $0.isEffectivelyPrivate == isPrivacySpaceUnlocked }
         }
         guard let resolved = try? await cmsClient.resolveDepotSwitch(
@@ -1104,8 +1104,8 @@ public final class AppStateStore {
             isPrivate: sub.isEffectivelyPrivate,
             subscriptionId: sub.id,
             maxRequests: 4,
-            totalTimeoutSeconds: 3.5,
-            perRequestTimeoutSeconds: 2.5,
+            totalTimeoutSeconds: refreshingOrigin ? 12 : 3.5,
+            perRequestTimeoutSeconds: refreshingOrigin ? 7 : 2.5,
             concurrentUaRace: true
         ) else {
             return []

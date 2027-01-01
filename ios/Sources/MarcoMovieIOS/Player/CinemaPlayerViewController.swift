@@ -5981,6 +5981,12 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.foregroundRecovery.resumeRequested = preResignPlayingSnapshot ?? (playbackSession.playbackRequested || isPlaying || playbackSession.isPlaying)
         let snapshot = preResignPlayingSnapshot == nil ? 0 : preResignPositionSnapshotMs
         playbackSession.foregroundRecovery.positionMs = max(0, max(currentPositionMs, snapshot))
+        // Mark a paused network stream *before* the async listener health callback.
+        // The port may survive while its upstream socket and mpv demuxer do not.
+        if !playbackSession.foregroundRecovery.resumeRequested, playbackSession.loadedStreamKey != nil,
+           currentResolvedURL?.isFileURL != true || activeOfflineHlsLease != nil {
+            playbackSession.foregroundRecovery.reopenOnPlay = true
+        }
         preResignPlayingSnapshot = nil
         // Proactively pause AVPlayer when PiP is inactive so mediaserverd stops reading from
         // suspended 127.0.0.1 loopback proxy sockets (`AV 洗流` / Netdisk Range Proxy) in background.
@@ -7029,7 +7035,12 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.foregroundRecovery.resumeRequested = true
         if playbackSession.foregroundRecovery.reopenOnPlay && !context.demoPreviewMode {
             let resumeMs = context.isLive ? 0 : max(currentPositionMs, playbackSession.foregroundRecovery.positionMs)
-            recoverStreamAfterBackgroundStall(resumePositionMs: resumeMs)
+            playbackSession.foregroundRecovery = .init()
+            playbackSession.foregroundRecovery.resumeRequested = true
+            PlaybackStreamPrewarmer.shared.invalidateAll()
+            if activeEngineMode == .mpv { mpvMetalView.resetEngineForRecovery() }
+            lastAutoRecoveryStartedAt = CACurrentMediaTime()
+            openCurrentEpisode(startPositionMs: resumeMs, bypassPrewarmer: true, ensureProxiesHealthy: true)
             return
         }
         if context.demoPreviewMode {
@@ -7049,6 +7060,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func pausePlayback() {
         playbackSession.routeMonitor.interrupt()
         playbackSession.foregroundRecovery.resumeRequested = false
+        playbackSession.isPlaying = false
         preResignPlayingSnapshot = nil
         isPlaying = false
         syncPlayPauseButtons(playing: false)
@@ -7065,7 +7077,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func togglePlayPause() {
-        if isPlaying {
+        if isPlaying && !playbackSession.foregroundRecovery.reopenOnPlay {
             pausePlayback()
         } else {
             playPlayback()

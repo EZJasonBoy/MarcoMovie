@@ -191,6 +191,7 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
         let generated = SymmetricKey(size: .bits256)
         let raw = generated.withUnsafeBytes { Data($0) }
         try raw.write(to: keyUrl, options: [.atomic])
+        if deviceOnly { try excludeBackup(keyUrl) }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyUrl.path)
         return generated
     }
@@ -219,7 +220,15 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
             throw MarcoError.storageError("Failed to seal local keychain vault")
         }
         try combined.write(to: vaultUrl, options: [.atomic])
+        if deviceOnly { try excludeBackup(vaultUrl) }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: vaultUrl.path)
+    }
+
+    private func excludeBackup(_ location: URL) throws {
+        var file = location
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try file.setResourceValues(values)
     }
 
     private func setFallbackData(_ data: Data, forAccount account: String) throws {
@@ -1107,6 +1116,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private var privateFavoritesCache: [FavoriteItem] = []
     private var historyCache: [WatchHistoryItem] = []
     private var viewingJournal = ViewingJournal()
+    private let buddyPasses: DevicePasses
+    private let buddyAccount = "MarcoBuddy.v1"
     private var companionProgress: MascotProgress?
     private var privateCompanion = MascotProgress()
     private var privateHistoryCache: [WatchHistoryItem] = []
@@ -1181,8 +1192,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         documentsDirectory: URL? = nil,
         purgeOrphanedKeychainIfFreshInstall: Bool = false,
         legacyApplicationSupportDir: URL? = nil,
-        legacyKeychain: KeychainStoreProtocol? = nil
+        legacyKeychain: KeychainStoreProtocol? = nil,
+        buddyPasses: DevicePasses? = nil
     ) {
+        self.buddyPasses = buddyPasses ?? (storageDirectory == nil ? .shared : DevicePasses(keychain: InMemoryKeychainStore()))
         let resolvedStorageDir: URL
         if let customDir = storageDirectory {
             resolvedStorageDir = customDir
@@ -1333,6 +1346,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         historyCache = readCodable(from: file("history.json")) ?? []
         viewingJournal = readCodable(from: file("viewing-journal.json")) ?? ViewingJournal()
         companionProgress = readCodable(from: file("companion.json"))
+        restoreBuddyBinding()
         privateCompanion = readCodable(from: file("private_companion.json")) ?? MascotProgress()
         privateHistoryCache = readCodable(from: file("private_history.json")) ?? []
         searchHistoryCache = readCodable(from: file("search_history.json")) ?? []
@@ -3006,6 +3020,39 @@ public final class IOSStorageManager: @unchecked Sendable {
         return initial
     }
 
+    private func saveBuddyBinding(_ progress: MascotProgress) throws {
+        guard let starter = progress.starter else { return }
+        let data = try JSONEncoder().encode(MascotProgress.Binding(starter: starter, bonus: progress.bonus))
+        try buddyPasses.keychain.setData(data, forAccount: buddyAccount)
+    }
+
+    private func restoreBuddyBinding() {
+        do {
+            if let bytes = try buddyPasses.keychain.data(forAccount: buddyAccount) {
+                let binding = try JSONDecoder().decode(MascotProgress.Binding.self, from: bytes)
+                var current = companionProgress ?? MascotProgress()
+                current.restore(binding)
+                companionProgress = current
+            } else if let existing = companionProgress {
+                try saveBuddyBinding(existing)
+            }
+        } catch { /* Never replace an unreadable device record with a fresh draw. */ }
+    }
+
+    public func redeemBuddy(_ code: String, id: String, config: CmsConfig) throws -> MascotProgress {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isPrivateSpaceActive else { throw MarcoError.invalidFormat("请在普通空间兑换") }
+        try buddyPasses.validateBuddy(code)
+        restoreBuddyBinding()
+        var updated = publicCompanionLocked(config: config)
+        try updated.grant(id)
+        try saveBuddyBinding(updated)
+        companionProgress = updated
+        writeCodableAtomically(updated, to: file("companion.json"))
+        return updated
+    }
+
     public func mascotProgress(config: CmsConfig) -> MascotProgress {
         lock.lock()
         defer { lock.unlock() }
@@ -3021,6 +3068,13 @@ public final class IOSStorageManager: @unchecked Sendable {
         guard isPrivateSpaceActive == inPrivateSpace else { return nil }
         var progress = publicCompanionLocked(config: config)
         guard progress.starter == nil, let id = progress.drawStarter() else { return nil }
+        do {
+            if try buddyPasses.keychain.data(forAccount: buddyAccount) != nil {
+                restoreBuddyBinding()
+                return nil
+            }
+            try saveBuddyBinding(progress)
+        } catch { return nil }
         companionProgress = progress
         writeCodableAtomically(progress, to: file("companion.json"))
         return id
@@ -6647,6 +6701,7 @@ public final class IOSStorageManager: @unchecked Sendable {
         historyCache = []
         viewingJournal = ViewingJournal()
         companionProgress = nil
+        restoreBuddyBinding()
         privateCompanion = MascotProgress()
         privateHistoryCache = []
         searchHistoryCache = []

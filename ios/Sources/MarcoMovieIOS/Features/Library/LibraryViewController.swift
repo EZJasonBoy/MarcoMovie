@@ -406,7 +406,8 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
 
 private final class PresetAvatarPickerViewController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
     private let presets = UserProfile.presetAvatarIds
-    private let progress: MascotProgress
+    private var progress: MascotProgress
+    var redeem: ((String, String) throws -> MascotProgress)?
     private let privateSpace: Bool
     private let onSelect: (String) -> Bool
     private var previewID: String
@@ -430,7 +431,11 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.title = "观影伙伴"
+        navigationItem.title = "MarcoBuddy"
+        model.keepsFirstFrame = true
+        if !privateSpace, progress.bonus == nil {
+            navigationItem.rightBarButtonItem = UIBarButtonItem(title: "兑换", style: .plain, target: self, action: #selector(redeemTapped))
+        }
         navigationItem.largeTitleDisplayMode = .never
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(closeTapped))
         view.backgroundColor = MarcoColors.canvasBackground
@@ -514,6 +519,47 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     }
 
     @objc private func closeTapped() { dismiss(animated: true) }
+
+    @objc private func redeemTapped() {
+        guard !privateSpace, progress.bonus == nil else { return }
+        let id = previewID
+        let locked = !progress.canChoose(id)
+        let prompt = locked ? "兑换后将永久选定「\(UserProfile.presetAvatarDisplayName(for: id))」为额外伙伴。每台设备限一次。"
+            : "先点选一只未解锁的伙伴，再点兑换。"
+        let alert = UIAlertController(title: "兑换 MarcoBuddy", message: prompt + "\n可将设备码提供给开发者获取本机兑换码。", preferredStyle: .alert)
+        if locked {
+            alert.addTextField { field in
+                field.placeholder = "粘贴 MMBUDDY1.…"
+                field.isSecureTextEntry = true
+                field.autocapitalizationType = .none
+                field.autocorrectionType = .no
+            }
+            alert.addAction(UIAlertAction(title: "确认兑换", style: .default) { [weak self, weak alert] _ in
+                guard let self, let redeem = self.redeem else { return }
+                do {
+                    self.progress = try redeem(alert?.textFields?.first?.text ?? "", id)
+                    self.navigationItem.rightBarButtonItem = nil
+                    self.refreshPreview()
+                    self.model.react()
+                    MarcoHaptics.success()
+                } catch { self.notice(error.localizedDescription) }
+            })
+        }
+        alert.addAction(UIAlertAction(title: "复制设备码", style: .default) { [weak self] _ in
+            do {
+                UIPasteboard.general.string = try DevicePasses.shared.deviceHash()
+                self?.notice("本机设备码已复制")
+            } catch { self?.notice("无法读取本机设备码，请解锁后重试") }
+        })
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func notice(_ text: String) {
+        let alert = UIAlertController(title: "MarcoBuddy", message: text, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
+    }
 
     @objc private func confirmChoice() {
         guard progress.canChoose(previewID), previewID != progress.selected else { return }
@@ -2674,11 +2720,16 @@ public class FavoritesHistoryHubViewController: UIViewController,
             video = demoVideo
         }
         #endif
+        if autoResume {
+            let mini = SplitMiniPlayerViewController.resuming(hist, store: store, site: site, video: video)
+            MarcoZoomTransitionHelper.push(mini, on: navigationController, from: { [weak sourceView] in sourceView })
+            return
+        }
         let detail = VideoDetailViewController(
             store: store,
             site: site,
             video: video,
-            autoResumeHistory: autoResume ? hist : nil
+            autoResumeHistory: nil
         )
         if !autoResume && isSplitLayoutActive {
             mountInlineDetailInSplitPane(detail)
@@ -3550,7 +3601,7 @@ private final class MineCompanionCell: UITableViewCell {
         unopened = progress.selected == nil
         let index = progress.selected.flatMap { UserProfile.presetAvatarIds.firstIndex(of: $0) }
         companion.configure(index: index.map { $0 + 1 } ?? 0)
-        picker.setContent(title: unopened ? "拆礼盒" : "换伙伴", symbolName: unopened ? "gift.fill" : "pawprint.fill")
+        picker.setContent(title: "MarcoBuddy", symbolName: unopened ? "gift.fill" : "pawprint.fill")
         photoView.image = photo
         photoView.isHidden = photo == nil
         edit.setImage(photo == nil ? UIImage(systemName: "pencil") : nil, for: .normal)
@@ -5441,6 +5492,12 @@ public final class LibraryViewController: UIViewController,
             self.refreshProfileCardGreetingSilently()
             return true
         }
+        picker.redeem = { [weak self] code, id in
+            guard let self, !self.store.isPrivacySpaceUnlocked else { throw MarcoError.invalidFormat("请在普通空间兑换") }
+            let result = try self.store.storage.redeemBuddy(code, id: id, config: self.store.config)
+            self.refreshProfileCardGreetingSilently()
+            return result
+        }
         let options = MarcoModalOptions(
             detents: [.large],
             preferredFormSheetSize: CGSize(width: 450, height: 740),
@@ -5510,12 +5567,7 @@ public final class LibraryViewController: UIViewController,
             video = demoVideo
         }
         #endif
-        let detail = VideoDetailViewController(
-            store: store,
-            site: site,
-            video: video,
-            autoResumeHistory: hist
-        )
+        let detail = SplitMiniPlayerViewController.resuming(hist, store: store, site: site, video: video)
         MarcoZoomTransitionHelper.push(detail, on: navigationController, from: { [weak sourceView] in sourceView })
     }
 
@@ -5723,6 +5775,13 @@ public final class LibraryViewController: UIViewController,
                 } else if let id = storage.drawMascot(config: config, inPrivateSpace: space) {
                     cell.reveal(id) { [weak self] in
                         self?.refreshProfileCardGreetingSilently()
+                    }
+                } else {
+                    self.refreshProfileCardGreetingSilently()
+                    if storage.mascotProgress(config: config).starter == nil {
+                        let alert = UIAlertController(title: "暂时无法领取", message: "请解锁设备，确认本机钥匙串可用后再试。", preferredStyle: .alert)
+                        alert.addAction(UIAlertAction(title: "好", style: .default))
+                        self.present(alert, animated: true)
                     }
                 }
             }

@@ -17,13 +17,14 @@ final class MarcoMascotView: UIView {
     private var action = Motion.breathe
     private var drag: Float = 0
     private var previous: Motion?
-    private var opening: (index: Int, completion: () -> Void)?
+    private let cover = UIImageView()
+    var keepsFirstFrame = false
     var onOpen: (() -> Void)?
-    var isOpening: Bool { opening != nil }
+    private(set) var isOpening = false
     var displayedIndex: Int? { rig?.index }
 
     enum Motion {
-        case breathe, greet, hop, signature, settle, open, arrive, blink
+        case breathe, greet, hop, signature, settle, open, arrive, blink, wake, walk
 
         var duration: Double {
             switch self {
@@ -54,6 +55,8 @@ final class MarcoMascotView: UIView {
         stage.antialiasingMode = .multisampling4X
         stage.rendersContinuously = false
         addSubview(stage)
+        cover.isHidden = true
+        addSubview(cover)
         let scene = SCNScene()
         scene.background.contents = UIColor.clear
         let lens = SCNNode()
@@ -96,6 +99,7 @@ final class MarcoMascotView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if stage.bounds.size != bounds.size { cover.image = nil }
         stage.frame = bounds
         guard bounds.width > 0, bounds.height > 0 else { return }
         let height = max(366, (rig?.index == 8 ? 348 : 318) * bounds.height / bounds.width)
@@ -107,23 +111,24 @@ final class MarcoMascotView: UIView {
         ground.position = CGPoint(x: bounds.midX, y: bounds.midY + (rig?.index == 0 ? 142 : 156) * unit)
         CATransaction.commit()
         stage.setNeedsDisplay()
+        holdFrame()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { stopMotion() }
-        else { scheduleIdle(); stage.setNeedsDisplay() }
+        else { scheduleIdle(); stage.setNeedsDisplay(); setNeedsLayout() }
     }
 
     func configure(index: Int) {
-        guard (0...8).contains(index), rig?.index != index, opening?.index != index else { return }
-        opening = nil
+        guard (0...8).contains(index), rig?.index != index, !isOpening else { return }
         stopMotion()
+        cover.image = nil
         rig?.root.removeFromParentNode()
         let model = CompanionRig(index: index)
         stage.scene?.rootNode.addChildNode(model.root)
         rig = model
-        accessibilityLabel = index == 0 ? "Marco IP 礼盒" :
+        accessibilityLabel = index == 0 ? "MarcoBuddy 礼盒" :
             UserProfile.presetAvatarDisplayName(for: UserProfile.presetAvatarIds[index - 1])
         accessibilityHint = index == 0 ? "轻点两下，随机抽取你的伙伴" : "轻点两下和伙伴互动"
         setNeedsLayout()
@@ -133,21 +138,47 @@ final class MarcoMascotView: UIView {
 
     func unwrap(into index: Int, completion: @escaping () -> Void) {
         guard !isOpening else { return }
-        opening = (index, completion)
-        if UIAccessibility.isReduceMotionEnabled || window == nil { finishOpening(animated: false) }
-        else { play(.open) }
+        guard let window else { configure(index: index); completion(); return }
+        stopMotion()
+        isOpening = true
+        isHidden = true
+        let ceremony = MarcoBuddyReveal(from: self, index: index, window: window) { [weak self] in
+            self?.isOpening = false
+            self?.configure(index: index)
+            self?.isHidden = false
+            completion()
+            MarcoHaptics.success()
+            UIAccessibility.post(notification: .announcement, argument: "抽到了" + (self?.accessibilityLabel ?? "新伙伴"))
+        }
+        window.addSubview(ceremony)
+        ceremony.begin()
     }
 
-    private func finishOpening(animated: Bool) {
-        guard let pending = opening else { return }
-        opening = nil
-        configure(index: pending.index)
-        pending.completion()
-        if animated {
-            MarcoHaptics.success()
-            play(.arrive)
+    func perform(_ motion: Motion, at progress: Float) {
+        idle?.invalidate()
+        rig?.pose(motion, progress, drag: 0)
+        stage.setNeedsDisplay()
+    }
+
+    func still() -> UIImage {
+        layoutIfNeeded()
+        stage.layoutIfNeeded()
+        SCNTransaction.flush()
+        return stage.snapshot()
+    }
+
+    // A non-continuous SCNView may miss its first drawable when presented in a sheet.
+    // Keep the actual posed mesh visible until we start drawing live frames.
+    private func holdFrame() {
+        guard keepsFirstFrame, window != nil, bounds.width > 1, bounds.height > 1,
+              rig != nil, link == nil, !isOpening else { return }
+        cover.frame = bounds
+        if cover.image == nil {
+            stage.layoutIfNeeded()
+            SCNTransaction.flush()
+            cover.image = stage.snapshot()
         }
-        UIAccessibility.post(notification: .announcement, argument: "抽到了" + (accessibilityLabel ?? "新伙伴"))
+        cover.isHidden = false
     }
 
     override func accessibilityActivate() -> Bool {
@@ -189,6 +220,7 @@ final class MarcoMascotView: UIView {
         switch pan.state {
         case .began, .changed:
             if pan.state == .began { stopMotion() }
+            cover.isHidden = true
             drag = Float(tanh(pan.translation(in: self).x / max(1, bounds.width * 0.32)))
             rig?.pose(.settle, 0, drag: drag)
             stage.setNeedsDisplay()
@@ -227,14 +259,19 @@ final class MarcoMascotView: UIView {
         rig?.pose(next, 0, drag: drag)
         timer.add(to: .main, forMode: .common)
         stage.isPlaying = true
+        if keepsFirstFrame {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                if self?.link != nil { self?.cover.isHidden = true }
+            }
+        }
     }
 
     @objc private func tick() {
         guard visible else { stopMotion(); return }
         let t = Float((CACurrentMediaTime() - start) / action.duration)
         if t >= 1 {
-            if isOpening { finishOpening(animated: true) }
-            else { stopMotion(); scheduleIdle() }
+            stopMotion()
+            scheduleIdle()
         } else {
             rig?.pose(action, t, drag: drag)
         }
@@ -248,7 +285,7 @@ final class MarcoMascotView: UIView {
         drag = 0
         rig?.pose(.breathe, 0, drag: 0)
         stage.setNeedsDisplay()
-        if isOpening { finishOpening(animated: false) }
+        holdFrame()
     }
 }
 
@@ -259,6 +296,8 @@ private final class CompanionRig {
     private let head = SCNNode(), left = SCNNode(), right = SCNNode()
     private let lids = SCNNode(), sparks = SCNNode()
     private var articulations: [SCNNode] = []
+    private var tipBones: [SCNNode] = []
+    private var dynamics: BuddyDynamics
     private var motionData: [SIMD4<Float>] = []
     private var ranges: [Range<Int>] = []
     private var eyelidSurface: SCNNode?
@@ -266,6 +305,7 @@ private final class CompanionRig {
 
     init(index: Int) {
         self.index = index
+        dynamics = BuddyDynamics(index: index)
         guard let data = NSDataAsset(name: "marco_companion_\(index)")?.data else {
             assertionFailure("Missing bundled companion mesh")
             return
@@ -297,6 +337,9 @@ private final class CompanionRig {
                 let bone = SCNNode()
                 skeleton.addChildNode(bone)
                 articulations.append(bone)
+                let tip = SCNNode()
+                skeleton.addChildNode(tip)
+                tipBones.append(tip)
             }
             var start = 0
             for n in 1...7 {
@@ -383,10 +426,23 @@ private final class CompanionRig {
                 let weights = SCNGeometrySource(data: data.subdata(in: geometryEnd..<weightsEnd),
                     semantic: .boneWeights, vectorCount: count, usesFloatComponents: true,
                     componentsPerVector: 4, bytesPerComponent: 4, dataOffset: 0, dataStride: 16)
-                let indices = SCNGeometrySource(data: data.subdata(in: weightsEnd..<end),
+                var ids = data.subdata(in: weightsEnd..<end)
+                let groom = kind == 3
+                if groom {
+                    // MCM6 fur triangles are root-left, root-right, tip. Only the
+                    // third vertex uses the spring palette. Never detach a root.
+                    ids.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                        let words = buffer.bindMemory(to: UInt16.self)
+                        for tip in Swift.stride(from: 2, to: count, by: 3) {
+                            for k in 0..<4 { words[4*tip+k] += 18 }
+                        }
+                    }
+                }
+                let indices = SCNGeometrySource(data: ids,
                     semantic: .boneIndices, vectorCount: count, usesFloatComponents: false,
                     componentsPerVector: 4, bytesPerComponent: 2, dataOffset: 0, dataStride: 8)
-                let skin = SCNSkinner(baseGeometry: shape, bones: bones, boneInverseBindTransforms: rest,
+                let skin = SCNSkinner(baseGeometry: shape, bones: groom ? bones + tipBones : bones,
+                                      boneInverseBindTransforms: groom ? rest + rest : rest,
                                       boneWeights: weights, boneIndices: indices)
                 skin.skeleton = skeleton
                 part.skinner = skin
@@ -411,6 +467,7 @@ private final class CompanionRig {
         var progress = t
         switch motion {
         case .breathe: clip = 0
+        case .wake, .walk: clip = 0; progress = 0
         case .greet: clip = 1
         case .hop: clip = 2
         case .signature: clip = 3
@@ -432,13 +489,24 @@ private final class CompanionRig {
             let first = motionData[a + i]
             return first + (motionData[b + i] - first) * mix
         }
+        var basePose = [simd_float4x4]()
         for i in articulations.indices {
             let j = 1 + 3*i
-            articulations[i].simdTransform = simd_float4x4(
+            basePose.append(simd_float4x4(
                 row(j), row(j + 1), row(j + 2), SIMD4<Float>(0, 0, 0, 1)
-            ).transpose
+            ).transpose)
         }
-        let closure = CGFloat(row(0).x)
+        let pose = dynamics.performance(basePose, wake: motion == .wake ? t : nil, walk: motion == .walk ? t : nil)
+        let solved = dynamics.step(pose, at: CACurrentMediaTime())
+        for i in articulations.indices {
+            articulations[i].simdTransform = solved.skin[i]
+            tipBones[i].simdTransform = solved.tips[i]
+        }
+        var closure = CGFloat(row(0).x)
+        if motion == .wake {
+            let sleepy = min(1, max(0, 1 - (t - 0.18) * 3.1))
+            closure = CGFloat(max(sleepy, 1 - abs(t - 0.54) * 9, 1 - abs(t - 0.78) * 16))
+        }
         if let eyelidSurface, eyelidShapes.targets.count == 2 {
             eyelidSurface.isHidden = closure <= 0.002
             eyelidShapes.setWeight(1 - abs(2 * closure - 1), forTargetAt: 0)

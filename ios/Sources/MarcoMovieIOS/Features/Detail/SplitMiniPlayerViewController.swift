@@ -174,6 +174,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var pendingNetdiskAuthWasExpired: Bool = false
     private var pendingNetdiskAuthInitialCredential: String = ""
 
+    private var historyRequest: WatchHistoryItem?
+    private var historyResolving = false
     private var detailTask: Task<Void, Never>?
     private var aggregationTask: Task<Void, Never>?
     private var metadataScrapeTask: Task<Void, Never>?
@@ -937,6 +939,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     ?? (self.sharedPlaybackSession.playbackRequested || self.isMiniPlaying || self.sharedPlaybackSession.isPlaying)
                 self.preResignMiniPlayingSnapshot = nil
                 self.sharedPlaybackSession.foregroundRecovery.positionMs = max(0, self.sharedPlaybackSession.currentPositionMs)
+                if !self.sharedPlaybackSession.foregroundRecovery.resumeRequested,
+                   self.sharedPlaybackSession.loadedStreamKey != nil,
+                   self.sharedPlaybackSession.currentResolvedURL?.isFileURL != true || self.sharedPlaybackSession.activeOfflineHlsLease != nil {
+                    self.sharedPlaybackSession.foregroundRecovery.reopenOnPlay = true
+                }
                 if self.sharedPlaybackSession.activeEngineMode == .avplayer {
                     self.sharedPlaybackSession.avEngine.pause()
                 }
@@ -1071,6 +1078,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
             popGesture.delegate = previousPopGestureDelegate
         }
         if (isMovingFromParent || isBeingDismissed) && !isSessionHandedOffToFullscreen {
+            detailTask?.cancel()
             miniResolveTask?.cancel()
             sharedPlaybackSession.teardown()
         }
@@ -3264,9 +3272,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     @objc private func handleMiniPlaybackErrorRetryTapped() {
+        if let historyRequest, !self.store.isSimulatorDemoMode { resumeOriginal(historyRequest); return }
         let deferredPosition = sharedPlaybackSession.foregroundRecovery.reopenOnPlay ? sharedPlaybackSession.foregroundRecovery.positionMs : nil
         let preservePosition = deferredPosition != nil || sharedPlaybackSession.isStreamLoaded
-        sharedPlaybackSession.foregroundRecovery.reopenOnPlay = false
+        sharedPlaybackSession.foregroundRecovery = .init()
+        sharedPlaybackSession.foregroundRecovery.resumeRequested = true
         MarcoHaptics.medium()
         hideMiniPlaybackErrorOverlay()
         hideNetdiskAuthOverlay()
@@ -3277,15 +3287,23 @@ public final class SplitMiniPlayerViewController: UIViewController,
             sharedPlaybackSession.mpvMetalView.resetEngineForRecovery()
         }
         PlaybackStreamPrewarmer.shared.invalidateAll()
+        sharedPlaybackSession.isBuffering = true
+        sharedPlaybackSession.isPlaying = false
+        isMiniPlaying = false
+        showMiniBufferingIfNeeded()
         let selectedLineIdx = selectedLineIndex
+        let savedEpisode = sharedPlaybackSession.currentEpisodeIndex
         let retryID = sharedPlaybackSession.routeMonitor.trial.id
         let carryPosMs = max(deferredPosition ?? 0, sharedPlaybackSession.currentPositionMs)
-        Task { @MainActor [weak self] in
-            await AppStateStore.shared.ensurePlaybackProxiesHealthyForReload(rotatePools: true)
-            guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
+        miniResolveTask?.cancel()
+        let store = self.store
+        miniResolveTask = Task { @MainActor [weak self] in
+            await store.ensurePlaybackProxiesHealthyForReload(rotatePools: true)
+            guard !Task.isCancelled, let self, !self.isSessionHandedOffToFullscreen, self.viewIfLoaded?.window != nil else { return }
             guard self.selectedLineIndex == selectedLineIdx, self.sharedPlaybackSession.routeMonitor.trial.id == retryID else { return }
+            self.miniResolveTask = nil
             if let line = self.currentActiveLine, !line.episodes.isEmpty {
-                let epIdx = self.targetPlaybackEpisodeIndex()
+                let epIdx = preservePosition && line.episodes.indices.contains(savedEpisode) ? savedEpisode : self.targetPlaybackEpisodeIndex()
                 if line.episodes.indices.contains(epIdx) {
                     let hist = self.matchingWatchHistory()
                     let resumeMs: Int64 = preservePosition || carryPosMs > 0 || hist?.index != epIdx
@@ -3295,11 +3313,13 @@ public final class SplitMiniPlayerViewController: UIViewController,
                         lineIndex: selectedLineIdx,
                         episode: line.episodes[epIdx],
                         episodeIndex: epIdx,
-                        startPositionMs: resumeMs
+                        startPositionMs: resumeMs, bypassPrewarmer: true
                     )
                     return
                 }
             }
+            self.sharedPlaybackSession.isBuffering = false
+            self.miniLoadingSpinner.stopAnimating()
             self.autoStartMiniPlayerIfReady()
         }
     }
@@ -5046,7 +5066,130 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
     }
 
+    static func resuming(_ item: WatchHistoryItem, store: AppStateStore, site: CmsSite, video: CmsVideo) -> SplitMiniPlayerViewController {
+        let player = SplitMiniPlayerViewController(store: store, site: site, video: video,
+            selectedEpisodeIndex: item.index, startPositionMs: Int64(max(0, item.resumePosition)))
+        player.historyRequest = item
+        return player
+    }
+
+    private func finishHistoryLookup() {
+        historyResolving = false
+        isLoadingSelectedSourceLines = false
+        loadingSourceName = nil
+        miniLoadingSpinner.stopAnimating()
+        if miniFailoverToastLabel.text == "正在从原站点续播…" {
+            miniFailoverToastView.layer.removeAllAnimations()
+            miniFailoverToastView.isHidden = true
+        }
+    }
+
+    private func resumeOriginal(_ item: WatchHistoryItem) {
+        guard !historyResolving else { return }
+        let space = store.isPrivacySpaceUnlocked
+        let seed = CmsVideo(id: item.id, title: item.title, poster: item.poster)
+        detailTask?.cancel()
+        detailFetchGeneration += 1
+        let generation = detailFetchGeneration
+        historyResolving = true
+        hideMiniPlaybackErrorOverlay()
+        isLoadingSelectedSourceLines = true
+        loadingSourceName = "原播放站点"
+        miniLoadingSpinner.startAnimating()
+        miniStatusText = "正在获取原站点线路"
+        refreshRouteControlCard()
+        showFailoverToast("正在从原站点续播…")
+        failoverToastHideWorkItem?.cancel()
+        miniFailoverToastView.superview?.bringSubviewToFront(miniFailoverToastView)
+        detailTask = Task { @MainActor [weak self, store] in
+            let options = store.allSelectableDepotOptions().filter {
+                (item.originSubscription.isEmpty || $0.subscriptionId == item.originSubscription) &&
+                (item.depotFingerprint == nil || WatchHistoryItem.fingerprint($0.id) == item.depotFingerprint)
+            }
+            func current() -> Bool {
+                !Task.isCancelled && self?.detailFetchGeneration == generation &&
+                self?.historyResolving == true && store.isPrivacySpaceUnlocked == space
+            }
+            func origin(_ pool: [CmsSite], depot: String?) -> CmsSite? {
+                let candidates = pool.filter { $0.isEffectivelyPrivate == space && item.matchesOrigin($0, depotID: depot) }
+                let exact = candidates.filter { !item.sourceExt.isEmpty && $0.ext == item.sourceExt }
+                if exact.count == 1 { return exact.first }
+                return candidates.count == 1 ? candidates.first : nil
+            }
+            var foundSite = false
+            for attempt in 0...1 {
+                if attempt == 1 { try? await Task.sleep(nanoseconds: 450_000_000) }
+                guard current() else { return }
+                var match: (CmsSite,String)?
+                let pinned = item.depotFingerprint != nil || !item.originSubscription.isEmpty
+                if !pinned, let site = origin(store.visibleAvailableSites(), depot: nil) {
+                    match = (site, store.activeDepotOption(for: site)?.id ?? "")
+                }
+                for option in options where match == nil {
+                    var sites = store.sitesInDepotOption(option)
+                    let scoped = pinned || item.site.hasSuffix("_" + option.subscriptionId)
+                    if scoped && option.depot != nil && (attempt > 0 || origin(sites, depot: option.id) == nil) {
+                        let refreshed = await store.peekSitesInDepotOption(option, refreshingOrigin: true)
+                        guard current() else { return }
+                        if origin(refreshed, depot: option.id) != nil { sites = refreshed }
+                    }
+                    if let site = origin(sites, depot: option.id) { match = (site,option.id) }
+                }
+                guard current(), let (site, depot) = match else { continue }
+                foundSite = true
+                guard let result = try? await store.cmsClient.fetchDetailWithSameSiteRecovery(
+                    site: site, video: seed, storage: store.storage, forceRefresh: true), current(),
+                    let route = PlaybackLineSelectionResolver.resumeTarget(in: result.lines, history: item)
+                else { continue }
+                guard let self, current(), depot.isEmpty || store.allSelectableDepotOptions().contains(where: { $0.id == depot }) else { return }
+                self.historyRequest = nil
+                self.finishHistoryLookup()
+                self.activeSite = site
+                self.selectedDepotOptionId = depot
+                self.video = result
+                self.workMetadata = DetailWorkMetadata(video: result, site: site)
+                let ref = WorkSourceRef(site: site, video: result, identity: WorkAggregationService.extractIdentity(from: result))
+                self.activeSourceId = ref.id
+                self.aggregatedSources = [ref]
+                self.sourceDetailCache = [ref.id:result]
+                self.depotSourcePools = [:]
+                _ = self.recordSourceIntoDepotPools(ref, preferredDepotOptionId: depot, insertAtFront: true)
+                self.selectedLineIndex = route.line
+                self.initialRequestedEpisodeIndex = route.episode
+                self.hasUserExplicitlySelectedLine = true
+                self.userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: result.lines, index: route.line)
+                self.loadScrapeOverrides()
+                self.applyInitialLineAndEpisodeSelection()
+                // Sorting by login and quality may move the line. Resolve again before opening the stream.
+                guard let sorted = PlaybackLineSelectionResolver.resumeTarget(in: self.video.lines, history: item) else { break }
+                self.selectedLineIndex = sorted.line
+                self.initialRequestedEpisodeIndex = sorted.episode
+                self.rebuildEpisodeOrderingForCurrentLine()
+                self.focusEpisodeIndex(sorted.episode)
+                self.renderAllSections()
+                self.hasTriggeredInitialMiniAutoPlay = true
+                self.startMiniPlaybackForEpisode(line: self.video.lines[sorted.line], lineIndex: sorted.line,
+                    episode: self.video.lines[sorted.line].episodes[sorted.episode], episodeIndex: sorted.episode,
+                    startPositionMs: Int64(max(0,item.resumePosition)), bypassPrewarmer: true)
+                self.triggerAsyncEpisodeMetadataEnrichment()
+                self.discoverAdditionalCrossSiteSourcesInBackground()
+                return
+            }
+            guard let self, self.detailFetchGeneration == generation, !Task.isCancelled else { return }
+            self.finishHistoryLookup()
+            self.historyRequest = item
+            self.miniStatusText = "续播未完成"
+            self.refreshRouteControlCard()
+            self.showMiniPlaybackErrorOverlay(title: "未能从原站点续播", message: foundSite ?
+                "原线路或剧集暂不可用，请重试或选择其他片源。" : "没有找到匹配的原站点，请检查订阅后重试。", showNetdiskLogin: false)
+        }
+    }
+
     private func startStage2Pipeline() {
+        if let historyRequest, !store.isSimulatorDemoMode {
+            resumeOriginal(historyRequest)
+            return
+        }
         #if DEBUG || targetEnvironment(simulator)
         if store.isSimulatorDemoMode {
             if video.lines.isEmpty, let rich = SimulatorDemoFixtures.videos.first(where: { $0.id == video.id }) {
@@ -6289,6 +6432,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     @objc private func handleMiniPlayToggleTapped() {
+        if let historyRequest, !self.store.isSimulatorDemoMode { resumeOriginal(historyRequest); return }
         MarcoHaptics.light()
         if sharedPlaybackSession.foregroundRecovery.reopenOnPlay {
             handleMiniPlaybackErrorRetryTapped()
@@ -6487,6 +6631,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func selectDepotOption(_ option: AppStateStore.SelectableDepotOption) {
+        if historyRequest != nil { detailTask?.cancel(); finishHistoryLookup(); historyRequest = nil }
         MarcoHaptics.selection()
         selectedDepotOptionId = option.id
         depotSwitchTask?.cancel()
@@ -6761,6 +6906,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     func switchToSource(_ ref: WorkSourceRef, silent: Bool = false) {
+        if historyRequest != nil { detailTask?.cancel(); finishHistoryLookup(); historyRequest = nil }
         if !silent {
             MarcoHaptics.selection()
         }
