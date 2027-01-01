@@ -1111,6 +1111,8 @@ public final class AiService: @unchecked Sendable {
         guard !input.isEmpty else { return input }
         var out = input
         let patterns: [(String, String)] = [
+            (#"MMSPON1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#, "MMSPON1.[REDACTED]"),
+            (#"MMBUDDY1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"#, "MMBUDDY1.[REDACTED]"),
             (#"\bsk-(?:or-v1-|ant-|proj-)?[A-Za-z0-9_\-]{8,}"#, "[REDACTED]"),
             (#"\bgh[pousr]_[A-Za-z0-9]{10,}"#, "[REDACTED]"),
             (#"\bgithub_pat_[A-Za-z0-9_]{10,}"#, "[REDACTED]"),

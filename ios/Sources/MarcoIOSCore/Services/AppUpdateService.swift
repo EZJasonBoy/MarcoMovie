@@ -51,7 +51,7 @@ public final class AppUpdateService: @unchecked Sendable {
     public static let officialDownloadPageUrl = "https://marcotv.wlj9919.top/movie/"
     public static let defaultManifestUrl = mirrorManifestUrl
 
-    private let session: URLSession
+    let session: URLSession
     private let manifestUrl: String
     private let fallbackReleasesUrl: String?
 
@@ -891,7 +891,8 @@ public final class AppUpdateService: @unchecked Sendable {
         preferIos14: Bool? = nil
     ) -> Int64 {
         let expectedSha = release.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard expectedSha.count == 64 else { return 0 }
+        guard expectedSha.range(of: #"^[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
+              release.version.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z"#, options: .regularExpression) != nil else { return 0 }
         let isIos14 = preferIos14 ?? release.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
         let fileName = expectedIosAssetNames(version: release.version, preferIos14: isIos14).first
             ?? "MarcoMovie-\(stripLeadingV(release.version))-ios-unsigned.ipa"
@@ -941,7 +942,8 @@ public final class AppUpdateService: @unchecked Sendable {
             throw MarcoError.invalidFormat("缺少可信的 iOS 更新包下载地址")
         }
         let expectedSha = release.sha256.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard expectedSha.count == 64 else {
+        guard expectedSha.range(of: #"^[a-f0-9]{64}\z"#, options: .regularExpression) != nil,
+              release.version.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z"#, options: .regularExpression) != nil else {
             throw MarcoError.invalidFormat("更新清单缺少有效的 SHA-256 校验摘要")
         }
         let isIos14 = preferIos14 ?? release.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
@@ -953,7 +955,7 @@ public final class AppUpdateService: @unchecked Sendable {
         let finalUrl = destinationDirectory.appendingPathComponent(fileName)
         let partUrl = Self.deterministicPartUrl(in: destinationDirectory, fileName: fileName, expectedSha: expectedSha)
 
-        if fm.fileExists(atPath: finalUrl.path),
+        if fm.fileExists(atPath: finalUrl.path), release.channels?.size == nil || Self.fileByteSize(at: finalUrl) == release.channels?.size,
            (try? Self.verifySha256(fileUrl: finalUrl, expectedHex: expectedSha)) == true
         {
             try? fm.removeItem(at: partUrl)
@@ -968,7 +970,7 @@ public final class AppUpdateService: @unchecked Sendable {
         // If a previous interrupted download actually finished writing all bytes right before moving,
         // verify it immediately and avoid re-downloading.
         let initialPartSize = Self.fileByteSize(at: partUrl)
-        if initialPartSize > 0,
+        if initialPartSize > 0, release.channels?.size == nil || initialPartSize == release.channels?.size,
            (try? Self.verifySha256(fileUrl: partUrl, expectedHex: expectedSha)) == true
         {
             if fm.fileExists(atPath: finalUrl.path) {
@@ -1020,6 +1022,7 @@ public final class AppUpdateService: @unchecked Sendable {
                         partUrl: partUrl,
                         existingBytes: existingBytes,
                         configuration: dlCfg,
+                        limit: release.channels?.size,
                         requestTimeout: max(0.2, requestTimeoutSeconds),
                         stallTimeout: max(0.2, stallTimeoutSeconds),
                         onProgress: onProgress
@@ -1046,7 +1049,8 @@ public final class AppUpdateService: @unchecked Sendable {
                             isVerifyingSha256: true
                         )
                     )
-                    if try Self.verifySha256(fileUrl: partUrl, expectedHex: expectedSha) {
+                    if release.channels?.size == nil || stagedSize == release.channels?.size,
+                       try Self.verifySha256(fileUrl: partUrl, expectedHex: expectedSha) {
                         if fm.fileExists(atPath: finalUrl.path) {
                             try? fm.removeItem(at: finalUrl)
                         }
@@ -1066,7 +1070,7 @@ public final class AppUpdateService: @unchecked Sendable {
 
                 case .rangeNotSatisfiable:
                     let stagedSize = Self.fileByteSize(at: partUrl)
-                    if stagedSize > 0,
+                    if stagedSize > 0, release.channels?.size == nil || stagedSize == release.channels?.size,
                        (try? Self.verifySha256(fileUrl: partUrl, expectedHex: expectedSha)) == true
                     {
                         if fm.fileExists(atPath: finalUrl.path) {
@@ -1150,7 +1154,7 @@ public final class AppUpdateService: @unchecked Sendable {
         throw lastError
     }
 
-    private enum SegmentDownloadOutcome: Sendable {
+    enum SegmentDownloadOutcome: Sendable {
         case completed(bytesWritten: Int64, totalBytes: Int64)
         case rangeNotSatisfiable
         case restartFromZero
@@ -1163,6 +1167,7 @@ public final class AppUpdateService: @unchecked Sendable {
         private let partUrl: URL
         private let existingBytes: Int64
         private let requestRangeHeader: String?
+        private let limit: Int64?
         private let requestTimeout: TimeInterval
         private let stallTimeout: TimeInterval
         private let onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?
@@ -1188,12 +1193,14 @@ public final class AppUpdateService: @unchecked Sendable {
         private var resumed = false
 
         init(
+            limit: Int64?,
             partUrl: URL,
             existingBytes: Int64,
             requestTimeout: TimeInterval,
             stallTimeout: TimeInterval,
             onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?
         ) {
+            self.limit = limit
             self.partUrl = partUrl
             self.existingBytes = max(0, existingBytes)
             self.receivedBytes = max(0, existingBytes)
@@ -1321,7 +1328,7 @@ public final class AppUpdateService: @unchecked Sendable {
                 completionHandler(nil)
                 return
             }
-            var redirected = request
+            var redirected = AppUpdateService.cleanRedirect(request, from: response.url)
             redirected.httpShouldHandleCookies = false
             redirected.timeoutInterval = requestTimeout
             redirected.setValue("MarcoMovie-Updater", forHTTPHeaderField: "User-Agent")
@@ -1470,6 +1477,9 @@ public final class AppUpdateService: @unchecked Sendable {
             lastActivityUptime = now
             if let fh = fileHandle, responseError == nil {
                 do {
+                    if let limit, receivedBytes > limit - Int64(data.count) {
+                        throw MarcoError.invalidFormat("下载超出清单大小限制")
+                    }
                     try fh.write(contentsOf: data)
                     receivedBytes += Int64(data.count)
                     bytesAddedInSegment += Int64(data.count)
@@ -1639,11 +1649,13 @@ public final class AppUpdateService: @unchecked Sendable {
         }
     }
 
-    private static func downloadResumableSegment(
+    static func downloadResumableSegment(
         url: URL,
         partUrl: URL,
         existingBytes: Int64,
         configuration: URLSessionConfiguration,
+        headers: [String: String] = [:],
+        limit: Int64? = nil,
         requestTimeout: TimeInterval,
         stallTimeout: TimeInterval,
         onProgress: (@Sendable (UpdateDownloadProgress) -> Void)?
@@ -1659,7 +1671,9 @@ public final class AppUpdateService: @unchecked Sendable {
             req.setValue("bytes=\(existingBytes)-", forHTTPHeaderField: "Range")
         }
 
+        for (key, value) in headers { req.setValue(value, forHTTPHeaderField: key) }
         let bridge = IpaDownloadDelegateBridge(
+            limit: limit,
             partUrl: partUrl,
             existingBytes: existingBytes,
             requestTimeout: requestTimeout,
@@ -1679,7 +1693,7 @@ public final class AppUpdateService: @unchecked Sendable {
         }
     }
 
-    private static func deterministicPartUrl(
+    static func deterministicPartUrl(
         in directory: URL,
         fileName: String,
         expectedSha: String
@@ -1687,7 +1701,7 @@ public final class AppUpdateService: @unchecked Sendable {
         directory.appendingPathComponent(".\(fileName).\(expectedSha.prefix(12)).part")
     }
 
-    private static func fileByteSize(at url: URL) -> Int64 {
+    static func fileByteSize(at url: URL) -> Int64 {
         guard FileManager.default.fileExists(atPath: url.path),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value
         else {
@@ -1914,7 +1928,7 @@ public final class AppUpdateService: @unchecked Sendable {
                 .lowercased()
         }
 
-        return AppUpdateRelease(
+        var release = AppUpdateRelease(
             version: rawVersion,
             buildNumber: buildNumber,
             releaseNotes: notes,
@@ -1923,6 +1937,8 @@ public final class AppUpdateService: @unchecked Sendable {
             mandatory: mandatory,
             publishedAt: publishedAt
         )
+        release.channels = try UpdateChannels.parse(manifest, asset: assetDict, version: cleanVer, url: downloadUrl, compat: preferIos14)
+        return release
     }
 
     public static func parseGithubReleasesJson(

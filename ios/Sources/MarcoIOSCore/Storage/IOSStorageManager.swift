@@ -22,6 +22,7 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
     public let service: String
     private let fallbackDirectory: URL?
     private let forceEncryptedFallback: Bool
+    private let deviceOnly: Bool
     private let fallbackLock = NSLock()
 
     /// `errSecMissingEntitlement` (-34018) and `errSecNotAvailable` (-25291) as portable `OSStatus` literals.
@@ -31,8 +32,10 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
     public init(
         service: String = "com.pilipala.marcomovie",
         fallbackDirectory: URL? = nil,
-        forceEncryptedFallback: Bool = false
+        forceEncryptedFallback: Bool = false,
+        deviceOnly: Bool = false
     ) {
+        self.deviceOnly = deviceOnly
         self.service = service
         self.fallbackDirectory = fallbackDirectory
         self.forceEncryptedFallback = forceEncryptedFallback
@@ -54,7 +57,7 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
         ]
         let attributesToUpdate: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+            kSecAttrAccessible as String: deviceOnly ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlock,
         ]
         let updateStatus = SecItemUpdate(baseQuery as CFDictionary, attributesToUpdate as CFDictionary)
         if updateStatus == errSecSuccess {

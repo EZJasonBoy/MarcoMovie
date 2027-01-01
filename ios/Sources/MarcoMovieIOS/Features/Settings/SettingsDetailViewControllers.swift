@@ -10304,7 +10304,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private var isChecking = false
     private var isDownloading = false
     private var downloadProgress: Float?
-    private var statusText = "自动匹配国内镜像与 GitHub Releases，校验后支持巨魔 / 轻松签一键导入。"
+    private var statusText = "优先使用赞助者直连和已登录网盘，校验安装包后再导入。"
     private var statusTone: SoftwareUpdateSummaryCell.StatusTone = .normal
     private var hasAutoCheckedOnAppear = false
     private var lastProgressPaintTime: TimeInterval = 0
@@ -10328,6 +10328,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        tableView.reloadSections(IndexSet(integer: 1), with: .none)
         if !hasAutoCheckedOnAppear && !isChecking && fetchedRelease == nil {
             hasAutoCheckedOnAppear = true
             checkUpdatesNow()
@@ -10446,12 +10447,13 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         return error.localizedDescription
     }
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
         case 0: return "软件更新"
-        case 1: return "工具与数据保障"
+        case 1: return "更新加速"
+        case 2: return "工具与数据保障"
         default: return nil
         }
     }
@@ -10460,18 +10462,47 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         if section == 0 {
             return "安装包保存于「文件 → Marco Movie → Updates」，支持断点续传与 SHA-256 校验。"
         }
+        if section == 1 {
+            return "下载顺序为赞助者直连、已登录网盘、GitHub。使用网盘会将压缩包保存至 /MarcoMovie更新包，校验成功后清理该目录中的旧版 iOS 更新包。"
+        }
         return "GPL-3.0 开源本地客户端声明：本应用不内置、不提供、不托管任何影视内容或片源。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 1
-        case 1: return 1
+        case 1: return 2
+        case 2: return 1
         default: return 0
         }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        if indexPath.section == 1 {
+            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            cell.accessoryType = .disclosureIndicator
+            cell.textLabel?.numberOfLines = 0
+            cell.detailTextLabel?.numberOfLines = 0
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "赞助者免转存加速密钥"
+                cell.imageView?.image = UIImage(systemName: "key.fill")
+                if let pass = DevicePasses.shared.currentSponsor {
+                    let date = pass.exp == 0 ? "长期有效" : DateFormatter.localizedString(from: Date(timeIntervalSince1970: Double(pass.exp)), dateStyle: .medium, timeStyle: .none) + " 到期"
+                    cell.detailTextLabel?.text = "\(pass.tag) · 最多 \(pass.max_dev) 台 · \(date)"
+                } else {
+                    cell.detailTextLabel?.text = DevicePasses.shared.hasStoredSponsor ? "密钥已失效，请重新配置" : "粘贴密钥 · 本机验签"
+                }
+            } else {
+                cell.textLabel?.text = fetchedRelease?.channels?.title ?? "夸克网盘极速更新"
+                cell.imageView?.image = UIImage(systemName: "icloud.and.arrow.down")
+                let logged = loggedDrives
+                cell.detailTextLabel?.text = updateProviders.map {
+                    ($0 == "quark" ? "夸克" : "百度") + (logged.contains($0) ? "已登录" : "未登录，扫码登录")
+                }.joined(separator: " · ")
+            }
+            return cell
+        }
         if indexPath.section == 0 {
             let cell = tableView.dequeueReusableCell(
                 withIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier,
@@ -10543,6 +10574,61 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             self.showMessage(title: "覆盖升级无损迁移引擎", message: summary)
         }
         return cell
+    }
+
+    private var updateProviders: [String] { fetchedRelease?.channels?.providers ?? ["quark"] }
+    private var loggedDrives: Set<String> {
+        Set(updateProviders.filter { NetdiskSessionValidator.isUsable(driveKey: $0, credential: store.storage.netdiskCredential(for: $0)) })
+    }
+    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 1, !isBusy else { return }
+        if indexPath.row == 0 { sponsorDialog(); return }
+        if updateProviders.count == 1 { scanDrive("quark"); return }
+        let alert = UIAlertController(title: "选择网盘", message: nil, preferredStyle: .actionSheet)
+        addScanActions(alert)
+        showUpdateSheet(alert, source: tableView.cellForRow(at: indexPath))
+    }
+    private func scanDrive(_ key: String) {
+        let vc = ConfigCenterViewController(store: store, initialDriveFilter: key == "baidu" ? .baidu : .quark)
+        vc.startScanningOnAppear = true
+        present(UINavigationController(rootViewController: vc), animated: true)
+    }
+    private func addScanActions(_ alert: UIAlertController) {
+        for provider in updateProviders {
+            let title = provider == "quark" ? "扫码登录夸克网盘极速更新（推荐）" : "扫码登录百度网盘"
+            alert.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in self?.scanDrive(provider) })
+        }
+    }
+    private func showUpdateSheet(_ alert: UIAlertController, source: UIView?) {
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        let anchor = source ?? view!
+        alert.popoverPresentationController?.sourceView = anchor
+        alert.popoverPresentationController?.sourceRect = anchor.bounds
+        present(alert, animated: true)
+    }
+    private func sponsorDialog() {
+        let alert = UIAlertController(title: "赞助者免转存加速密钥", message: "仅保存在本机。首次直连时由服务端核对设备名额。", preferredStyle: .alert)
+        alert.addTextField { f in
+            f.placeholder = "MMSPON1.…"
+            f.isSecureTextEntry = true
+            f.autocorrectionType = .no
+            f.autocapitalizationType = .none
+        }
+        func update(_ code: String?) {
+            do {
+                if let code { try DevicePasses.shared.activate(code) }
+                else { try DevicePasses.shared.clearSponsor() }
+                self.tableView.reloadSections(IndexSet(integer: 1), with: .automatic)
+            } catch { self.showMessage(title: "配置失败", message: error.localizedDescription) }
+        }
+        alert.addAction(UIAlertAction(title: "粘贴并验证", style: .default) { _ in update(UIPasteboard.general.string ?? "") })
+        alert.addAction(UIAlertAction(title: "验证输入", style: .default) { [weak alert] _ in update(alert?.textFields?.first?.text ?? "") })
+        if DevicePasses.shared.hasStoredSponsor {
+            alert.addAction(UIAlertAction(title: "清除密钥", style: .destructive) { _ in update(nil) })
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        present(alert, animated: true)
     }
 
     private func configureSummaryCell(_ cell: SoftwareUpdateSummaryCell) {
@@ -10651,6 +10737,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 guard !Task.isCancelled else { return }
                 self.fetchedRelease = outcome.release
                 self.fetchedRelation = outcome.relation
+                self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
                 self.isChecking = false
                 self.statusTone = .normal
                 self.updateNavigationRefreshButton()
@@ -10700,8 +10787,19 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         startVerifiedIpaDownload(postAction: .signingToolShareSheet, sourceView: sourceView)
     }
 
-    private func startVerifiedIpaDownload(postAction: PostDownloadTarget, sourceView: UIView?) {
+    private func startVerifiedIpaDownload(postAction: PostDownloadTarget, sourceView: UIView?, githubOnly: Bool = false) {
         guard let release = fetchedRelease, !isDownloading else { return }
+        if !githubOnly, let channels = release.channels,
+           channels.needsGuide(loggedIn: loggedDrives, hasSponsor: DevicePasses.shared.currentSponsor != nil) {
+            let alert = UIAlertController(title: channels.title, message: "登录后可使用网盘转存。也可以直接从 GitHub 下载。", preferredStyle: .actionSheet)
+            addScanActions(alert)
+            alert.addAction(UIAlertAction(title: "填入赞助者免转存加速密钥", style: .default) { [weak self] _ in self?.sponsorDialog() })
+            alert.addAction(UIAlertAction(title: "使用 GitHub 备用源直接下载", style: .default) { [weak self, weak sourceView] _ in
+                self?.startVerifiedIpaDownload(postAction: postAction, sourceView: sourceView, githubOnly: true)
+            })
+            showUpdateSheet(alert, source: sourceView)
+            return
+        }
         activeTask?.cancel()
         isDownloading = true
         isChecking = false
@@ -10728,9 +10826,15 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             defer { self.endDownloadProtection() }
             do {
                 let targetDir = try self.updatesStorageDirectory()
-                let verifiedUrl = try await service.downloadVerifiedIpa(
-                    release: release,
-                    destinationDirectory: targetDir,
+                let verifiedUrl = try await service.downloadUpdate(
+                    release, to: targetDir, storage: store.storage, githubOnly: githubOnly,
+                    onChannel: { [weak self] status in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.isDownloading else { return }
+                            self.statusText = status
+                            self.tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
+                        }
+                    },
                     onProgress: { [weak self] prog in
                         Task { @MainActor [weak self] in
                             self?.handleDownloadProgress(prog)
@@ -10831,34 +10935,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
 
     private func launchTrollStoreOrFallbackShare(fileUrl: URL, sourceView: UIView?) {
         let localTrollUrl = try? AppUpdateService.trollStoreInstallUrl(for: fileUrl)
-        let remoteTrollUrl: URL? = {
-            guard let raw = fetchedRelease?.downloadUrl, let remote = URL(string: raw) else { return nil }
-            return try? AppUpdateService.trollStoreInstallUrl(for: remote)
-        }()
-
         if let trollUrl = localTrollUrl, UIApplication.shared.canOpenURL(trollUrl) {
             UIApplication.shared.open(trollUrl, options: [:]) { [weak self] opened in
                 guard let self = self else { return }
                 if opened {
                     self.statusText = "已请求巨魔（TrollStore）打开本地已校验 IPA，请在巨魔中确认安装。"
                     self.tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
-                } else if let fallbackRemote = remoteTrollUrl, UIApplication.shared.canOpenURL(fallbackRemote) {
-                    UIApplication.shared.open(fallbackRemote, options: [:]) { [weak self] openedRemote in
-                        if !openedRemote {
-                            self?.shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
-                        }
-                    }
                 } else {
                     self.shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
-                }
-            }
-            return
-        }
-
-        if let fallbackRemote = remoteTrollUrl, UIApplication.shared.canOpenURL(fallbackRemote) {
-            UIApplication.shared.open(fallbackRemote, options: [:]) { [weak self] opened in
-                if !opened {
-                    self?.shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
                 }
             }
             return

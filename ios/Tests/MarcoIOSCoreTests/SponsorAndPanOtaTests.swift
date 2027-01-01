@@ -1,0 +1,203 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
+import Foundation
+import XCTest
+import CryptoKit
+@testable import MarcoIOSCore
+
+private final class OTATransport: URLProtocol, @unchecked Sendable {
+    static var reply: ((URLRequest) throws -> (Int, [String:String], Data))?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        do {
+            let (code, headers, bytes) = try Self.reply!(request)
+            var h = headers
+            h["Content-Length"] = String(bytes.count)
+            let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: "HTTP/1.1", headerFields: h)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            if !bytes.isEmpty { client?.urlProtocol(self, didLoad: bytes) }
+            client?.urlProtocolDidFinishLoading(self)
+        } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+    override func stopLoading() {}
+}
+
+final class SponsorAndPanOtaTests: XCTestCase {
+    private let signing = Curve25519.Signing.PrivateKey()
+    private let file = "MarcoMovie-1.2.3-ios-unsigned.ipa"
+    private let ipa = Data("local IPA fixture".utf8)
+    private let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private var sha: String { SHA256.hash(data: ipa).map { String(format: "%02x",$0) }.joined() }
+    private var service: AppUpdateService {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [OTATransport.self]
+        return AppUpdateService(session: URLSession(configuration: cfg))
+    }
+    override func tearDown() {
+        OTATransport.reply = nil
+        try? FileManager.default.removeItem(at: dir)
+        super.tearDown()
+    }
+    private func code(_ domain: String = "marco-sponsor-ota-v1:", plat: String = "all", buddy: String? = nil) throws -> String {
+        let payload: [String:Any]
+        if let buddy { payload = ["v":1,"device":buddy,"extra":1,"exp":0] }
+        else { payload = ["v":1,"id":"ios_ci1","iat":100,"exp":0,"max_dev":2,"tag":"支持者","plat":plat] }
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        func enc(_ d: Data) -> String { d.base64EncodedString().replacingOccurrences(of: "=", with: "").replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_") }
+        let sig = try signing.signature(for: Data(domain.utf8) + data)
+        return (buddy == nil ? "MMSPON1." : "MMBUDDY1.") + enc(data) + "." + enc(sig)
+    }
+    private func passes() throws -> DevicePasses {
+        let obj = DevicePasses(keychain: InMemoryKeychainStore(), publicKey: signing.publicKey.rawRepresentation)
+        try obj.activate(code())
+        return obj
+    }
+    func testSignatureIsolationDeviceAndRedirect() throws {
+        let gate = try passes()
+        for platform in ["ios","iphone","ipad","all"] {
+            let value = try code(plat: platform)
+            try gate.activate("赞助\n" + value.prefix(30) + " \n" + value.dropFirst(30) + "。")
+            XCTAssertEqual(gate.currentSponsor?.max_dev, 2)
+            XCTAssertEqual(AiService.desensitizeDiagnosticText(value), "MMSPON1.[REDACTED]")
+        }
+        XCTAssertThrowsError(try gate.activate(code(plat: "android")))
+        XCTAssertThrowsError(try gate.activate(code("marco-ai-lab-v1:")))
+        XCTAssertThrowsError(try gate.activate(code().replacingOccurrences(of: "MMSPON1.", with: "MMAILAB1.")))
+        let id = try gate.deviceHash()
+        XCTAssertEqual(id.count, 64)
+        XCTAssertEqual(try DevicePasses(keychain: gate.keychain).deviceHash(), id)
+        let ticket = try code("marco-buddy-v1:", buddy: id)
+        try gate.validateBuddy(ticket)
+        XCTAssertThrowsError(try passes().validateBuddy(ticket))
+        XCTAssertThrowsError(try gate.activate(ticket))
+        var req = URLRequest(url: URL(string: "https://github.com/demo")!)
+        req.allHTTPHeaderFields = try gate.sponsorHeaders()
+        req.setValue("bytes=4-", forHTTPHeaderField: "Range")
+        let next = AppUpdateService.cleanRedirect(req, from: URL(string: "https://marcotv.wlj9919.top/movie/api/ota-download"))
+        XCTAssertNil(next.value(forHTTPHeaderField: "Authorization"))
+        XCTAssertNil(next.value(forHTTPHeaderField: "X-Device-Hash"))
+        XCTAssertEqual(next.value(forHTTPHeaderField: "Range"), "bytes=4-")
+        try gate.clearSponsor()
+        XCTAssertNil(gate.currentSponsor)
+    }
+    private func release(_ both: Bool = false, compat: Bool = false) throws -> AppUpdateRelease {
+        let other = file.replacingOccurrences(of: "-ios-", with: "-ios14-")
+        let packages = [file,other].reduce(into: [String:Any]()) { result, name in
+            result[name] = ["url":"https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v1.2.3/" + name,
+                            "sha256":sha,"size":ipa.count] as [String:Any]
+        }
+        var rows = [[String:String]]()
+        for name in [file,other] {
+            for p in (both ? ["quark","baidu"] : ["quark"]) {
+                let share = p == "quark" ? "https://pan.quark.cn/s/fixture" : "https://pan.baidu.com/s/1Example"
+                rows.append(["entry":name,"archive":"zip","provider":p,"shareUrl":share])
+            }
+        }
+        let feed: [String:Any] = ["versionName":"1.2.3","platform":"ios","packages":packages,
+            "sponsorUrl":"https://marcotv.wlj9919.top/movie/api/ota-download?platform=ios&version=1.2.3&file="+file,
+            "panShares":rows]
+        return try AppUpdateService.parseReleaseJson(JSONSerialization.data(withJSONObject: feed), preferIos14: compat)
+    }
+    func testConditionalBaiduAndCompat() throws {
+        let regular = try XCTUnwrap(release().channels)
+        XCTAssertEqual(regular.title, "夸克网盘极速更新")
+        XCTAssertTrue(regular.needsGuide(loggedIn: ["baidu"], hasSponsor: false))
+        let dual = try XCTUnwrap(release(true, compat: true).channels)
+        XCTAssertEqual(dual.providers, ["quark","baidu"])
+        XCTAssertFalse(dual.needsGuide(loggedIn: ["baidu"], hasSponsor: false))
+        XCTAssertTrue(dual.panShares.allSatisfy { $0.entry.hasSuffix("-ios14-unsigned.ipa") })
+        XCTAssertEqual(dual.sponsorUrl?.query, "platform=ios&version=1.2.3&file="+dual.file)
+    }
+    // A minimal single-entry ZIP_STORED, with a real CRC and central directory.
+    private func zip(_ name: String, declared: Int? = nil) -> Data {
+        var bytes = Data()
+        func put(_ n: Int, _ width: Int = 2) { for i in 0..<width { bytes.append(UInt8(truncatingIfNeeded: n >> (8*i))) } }
+        var crc: UInt32 = 0xffffffff
+        for byte in ipa {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 { crc = (crc >> 1) ^ ((crc & 1 == 1) ? 0xedb88320 : 0) }
+        }
+        func row(_ central: Bool) {
+            put(central ? 0x02014b50 : 0x04034b50,4)
+            if central { put(20) }
+            put(20); put(0); put(0); put(0,4); put(Int(~crc),4)
+            put(ipa.count,4); put(declared ?? ipa.count,4); put(name.utf8.count); put(0)
+            if central { put(0); put(0); put(0); put(0,4); put(0,4) }
+            bytes.append(Data(name.utf8))
+        }
+        row(false); bytes.append(ipa)
+        let offset = bytes.count
+        row(true)
+        let length = bytes.count-offset
+        put(0x06054b50,4); put(0,4); put(1); put(1); put(length,4); put(offset,4); put(0)
+        return bytes
+    }
+    func testStrictStoredLimitsTraversalAndDigest() throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let z = dir.appendingPathComponent("in.zip"), target = dir.appendingPathComponent(file)
+        func extract(_ data: Data, hash: String) throws {
+            try data.write(to: z, options: .atomic)
+            try StoredIPA.extract(z, to: target, file: file, size: Int64(ipa.count), digest: hash)
+        }
+        XCTAssertThrowsError(try extract(zip("../"+file), hash: sha))
+        XCTAssertThrowsError(try extract(zip(file, declared: 1<<30), hash: sha))
+        XCTAssertThrowsError(try extract(zip(file), hash: String(repeating:"0", count:64)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        try extract(zip(file), hash: sha)
+        XCTAssertEqual(try Data(contentsOf: target), ipa)
+        XCTAssertTrue(PanUpdateTransfer.older("MarcoMovie-1.1.9-ios-unsigned-ota.zip", than: file))
+        for name in ["MarcoMovie-1.2.3-ios-unsigned-ota.zip","MarcoMovie-1.3.0-ios-unsigned-ota.zip","MarcoMovie-photo.zip","../"+file] {
+            XCTAssertFalse(PanUpdateTransfer.older(name, than: file))
+        }
+    }
+    func testDirect200And206() async throws {
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        let pass = try passes()
+        let token = try pass.sponsorHeaders()?["Authorization"]
+        for offset in [0,4] {
+            let folder = dir.appendingPathComponent(String(offset))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            if offset > 0 {
+                try ipa.prefix(offset).write(to: AppUpdateService.deterministicPartUrl(in: folder, fileName: file, expectedSha: sha))
+            }
+            OTATransport.reply = { [ipa] r in
+                XCTAssertEqual(r.url?.host, "marcotv.wlj9919.top")
+                XCTAssertEqual(r.value(forHTTPHeaderField:"Authorization"),token)
+                XCTAssertEqual(r.value(forHTTPHeaderField:"X-Device-Hash")?.count,64)
+                if offset == 0 { return (200,[:],ipa) }
+                XCTAssertEqual(r.value(forHTTPHeaderField:"Range"),"bytes=4-")
+                return (206,["Content-Range":"bytes 4-\(ipa.count-1)/\(ipa.count)"],Data(ipa.dropFirst(offset)))
+            }
+            let saved = try await service.downloadUpdate(release(), to: folder, storage: store, passes: pass)
+            XCTAssertEqual(try Data(contentsOf:saved),ipa)
+        }
+    }
+    func test403FallsThroughTransferAndPrune() async throws {
+        let store = IOSStorageManager(storageDirectory: dir, keychain: InMemoryKeychainStore())
+        try store.setNetdiskCredential("__pus=ios_test_signed_session_0123456", for:"quark")
+        let archive = zip(file)
+        let name = "MarcoMovie-1.2.3-ios-unsigned-ota.zip"
+        let called = expectation(description: "verified transfer pruned")
+        OTATransport.reply = { r in
+            let u = r.url!
+            if u.host == "marcotv.wlj9919.top" { return (403,[:],Data("device_limit".utf8)) }
+            XCTAssertNil(r.value(forHTTPHeaderField:"Authorization"))
+            XCTAssertNil(r.value(forHTTPHeaderField:"X-Device-Hash"))
+            let body: Any
+            if u.path.hasSuffix("/token") { body = ["stoken":"s"] }
+            else if u.path.hasSuffix("/detail") { body = ["list":[["fid":"source","file_name":name,"share_fid_token":"t"]]] }
+            else if u.path.hasSuffix("/sort") {
+                if u.query?.contains("pdir_fid=0") == true { body = ["list":[["fid":"dir","dir":true,"file_name":"MarcoMovie更新包"]]] as [String:Any] }
+                else { body = ["list":[["fid":"old","file_name":"MarcoMovie-1.0.0-ios-unsigned-ota.zip"],["fid":"keep","file_name":"notes.txt"]]] }
+            } else if u.path.hasSuffix("/save") { body = ["save_as":["save_as_top_fids":["new"]]] }
+            else if u.path.hasSuffix("/download") { body = [["download_url":"https://drive-pc.quark.cn/archive"]] }
+            else if u.path == "/archive" { return (200,[:],archive) }
+            else if u.path.hasSuffix("/delete") { called.fulfill(); body = [String:String]() }
+            else { XCTFail("Unexpected fallback \(u.path)"); throw URLError(.badURL) }
+            return (200,[:],try JSONSerialization.data(withJSONObject:["data":body,"code":0,"status":200] as [String:Any]))
+        }
+        let output = try await service.downloadUpdate(release(), to: dir, storage: store, passes: passes())
+        XCTAssertEqual(try Data(contentsOf:output),ipa)
+        await fulfillment(of:[called],timeout:2)
+    }
+}

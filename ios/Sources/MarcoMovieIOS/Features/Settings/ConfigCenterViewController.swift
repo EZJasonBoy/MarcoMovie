@@ -1269,6 +1269,8 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         vc is ConfigCenterViewController || vc is SourcesSettingsViewController
     }
 
+    var startScanningOnAppear = false
+
     public init(
         store: AppStateStore = .shared,
         initialDriveFilter: NetdiskProvider? = nil,
@@ -1464,7 +1466,9 @@ public final class ConfigCenterViewController: UIViewController, UIDocumentPicke
         if !didScrollToInitialDrive, let target = initialDriveFilter {
             didScrollToInitialDrive = true
             selectTab(.netdisk, animated: false)
-            presentDriveActionPopup(for: target)
+            if startScanningOnAppear {
+                startQrLogin(for: target, ucMode: .pcCookie, autoOpenNativeApp: false)
+            } else { presentDriveActionPopup(for: target) }
         }
     }
 

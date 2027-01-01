@@ -7308,6 +7308,7 @@ public struct CastDevice: Codable, Hashable, Identifiable, Sendable {
 }
 
 public struct AppUpdateRelease: Codable, Hashable, Sendable {
+    public var channels: UpdateChannels?
     public var version: String
     public var buildNumber: Int
     public var releaseNotes: String
